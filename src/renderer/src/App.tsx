@@ -1,4 +1,4 @@
-import { useEffect, type JSX } from 'react'
+import { useEffect, useRef, type JSX } from 'react'
 import { DocumentProvider, useDocument } from './state/document.store'
 import { PdfProvider } from './state/pdf.context'
 import { AnnotationsProvider } from './state/annotations.context'
@@ -18,8 +18,13 @@ import { DocumentScroll } from './ui/DocumentScroll'
 import { BookmarksPanel } from './views/BookmarksPanel'
 import { SeparationPanel } from './views/SeparationPanel'
 import { PagesPanel } from './views/PagesPanel'
+import { TabPreviewProvider, useTabPreview } from './state/tab-preview.context'
+import { TabPreviewOverlay } from './ui/TabPreviewOverlay'
 
-/** Abre PDFs arrastrados a la ventana. */
+/**
+ * PDFs arrastrados a la ventana desde el Finder/Explorador: se abren. (Las pestañas no
+ * usan el arrastre del sistema: tienen el suyo, ver `useTabDrag`.)
+ */
 function DragDropHandler(): null {
   const { openByPath } = useDocument()
   useEffect(() => {
@@ -39,6 +44,59 @@ function DragDropHandler(): null {
       window.removeEventListener('drop', onDrop)
     }
   }, [openByPath])
+  return null
+}
+
+/**
+ * Pestañas que se van a otra ventana o llegan de otra (el main lo coordina): entrega
+ * el estado de una pestaña cuando se pide, recibe las que el main le entrega (al
+ * soltarlas en su barra o en esta ventana nueva), la quita cuando ya está en la otra
+ * ventana y activa la que otra ventana quiso abrir. Una ventana abierta con «Mover a
+ * una ventana nueva» la recoge al montar.
+ */
+function TabTransferHandler(): null {
+  const { exportTabState, adoptTab, releaseTab, setActive } = useDocument()
+  const { clearDropPreview } = useTabPreview()
+  const handlers = useRef({ exportTabState, adoptTab, releaseTab, setActive, clearDropPreview })
+  handlers.current = { exportTabState, adoptTab, releaseTab, setActive, clearDropPreview }
+  useEffect(() => {
+    const offRequest = window.api.tabs.onStateRequest(({ requestId, docId }) => {
+      handlers.current.exportTabState(docId).then(
+        (state) => window.api.tabs.stateResponse(requestId, state),
+        () => window.api.tabs.stateResponse(requestId, null)
+      )
+    })
+    const offAdopt = window.api.tabs.onAdopt(({ transfer, index }) => {
+      // La pestaña fantasma se va a la vez que llega la de verdad (sin parpadeo).
+      handlers.current.clearDropPreview()
+      handlers.current.adoptTab(transfer, index)
+    })
+    const offReleased = window.api.tabs.onReleased((docId) => handlers.current.releaseTab(docId))
+    const offActivate = window.api.tabs.onActivate((docId) => handlers.current.setActive(docId))
+    return () => {
+      offRequest()
+      offAdopt()
+      offReleased()
+      offActivate()
+    }
+  }, [])
+  useEffect(() => {
+    // Sin «cancelar» al desmontar: en desarrollo (StrictMode) el efecto se repite y la
+    // pestaña ya recogida se perdería; la segunda llamada devuelve null.
+    void window.api.tabs.takeInitial().then((transfer) => {
+      if (transfer) adoptTab(transfer)
+    })
+  }, [adoptTab])
+  return null
+}
+
+/** Título de la ventana: el documento activo (se ve en el menú Ventana, Mission Control o la barra de tareas). */
+function WindowTitle(): null {
+  const { state } = useDocument()
+  const name = state.doc?.fileName
+  useEffect(() => {
+    document.title = name ? `${name} — ManiPDF` : 'ManiPDF'
+  }, [name])
   return null
 }
 
@@ -100,6 +158,7 @@ function ErrorBanner(): JSX.Element | null {
 export function App(): JSX.Element {
   return (
     <DocumentProvider>
+      <TabPreviewProvider>
       <PdfProvider>
         <AnnotationsProvider>
           <SearchProvider>
@@ -110,6 +169,8 @@ export function App(): JSX.Element {
               <NavigationProvider>
               <div className="app">
                 <DragDropHandler />
+                <TabTransferHandler />
+                <WindowTitle />
                 <OpenWithHandler />
                 <FirstRunManual />
                 <MenuBar />
@@ -125,6 +186,7 @@ export function App(): JSX.Element {
                   <DocumentScroll />
                   <PagesPanel />
                 </div>
+                <TabPreviewOverlay />
               </div>
               </NavigationProvider>
               </PagesProvider>
@@ -134,6 +196,7 @@ export function App(): JSX.Element {
           </SearchProvider>
         </AnnotationsProvider>
       </PdfProvider>
+      </TabPreviewProvider>
     </DocumentProvider>
   )
 }

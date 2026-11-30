@@ -1,16 +1,24 @@
-import { useEffect, useRef, useState, type JSX, type MouseEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type JSX, type MouseEvent } from 'react'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { useDocument } from '../state/document.store'
 import { usePdf } from '../state/pdf.context'
 import { usePages } from '../state/pages.context'
 import { useNavigation } from '../state/navigation.context'
-import { renderThumbnail, isRenderCancelled } from '../services/pdf-renderer'
-import { scrollIntoViewWithin } from '../services/navigate'
+import { renderThumbnail, isRenderCancelled, type PageSize } from '../services/pdf-renderer'
+import { centerWithin } from '../services/navigate'
 import { dropSide } from '../services/page-order'
 import { Icon, type IconName } from '../ui/Icon'
 
 const THUMB_WIDTH = 110
 const PANEL_WIDTH = 200
+/**
+ * Margen (px) alrededor de la parte visible de la lista en el que las miniaturas se
+ * mantienen pintadas. Fuera de él se libera su lienzo y se vuelven a pintar al
+ * acercarse: con cientos de páginas la memoria ya no crece con el documento.
+ */
+const THUMB_RENDER_MARGIN_PX = 800
+/** Las primeras se pintan sin esperar al observador (sin parpadeo al abrir). */
+const EAGER_THUMBS = 8
 
 const ACTIONS: { id: string; icon: IconName; label: string }[] = [
   { id: 'rotL', icon: 'rotate-left', label: 'Izquierda' },
@@ -27,11 +35,11 @@ const ACTIONS: { id: string; icon: IconName; label: string }[] = [
  *
  * Clic en una miniatura → el visor va a esa página (y queda seleccionada para las
  * acciones). Mayús/Cmd/Ctrl + clic solo amplían la selección, sin saltar. La
- * miniatura de la página que se está viendo se resalta y la lista la sigue.
+ * miniatura de la página que se está viendo se resalta y queda centrada en la lista.
  */
 export function PagesPanel(): JSX.Element | null {
   const { state, undo, redo, canUndo, canRedo } = useDocument()
-  const { pdf } = usePdf()
+  const { pdf, pageSizes } = usePdf()
   const { selected, select, reorder, hasSelection, busy, rotate, remove, duplicate, extract, insert } =
     usePages()
   const { currentPage, goToPage } = useNavigation()
@@ -41,13 +49,20 @@ export function PagesPanel(): JSX.Element | null {
   const [dropIndex, setDropIndex] = useState<number | null>(null)
   const doc = state.doc
 
-  // La lista acompaña al visor: si la página actual queda fuera de la vista del
-  // panel, se desplaza (solo el panel) lo justo para mostrarla.
-  useEffect(() => {
+  // La miniatura de la página que se está viendo queda siempre centrada en la lista
+  // (solo se desplaza el panel). Al abrirlo o al cambiar de documento se coloca sin
+  // animación; al pasar de página, con un desplazamiento suave. Antes del pintado:
+  // las miniaturas ya tienen su tamaño final (pageSizes), así no hay saltos.
+  const centeredFor = useRef<{ pdf: PDFDocumentProxy | null; open: boolean }>({ pdf: null, open: false })
+  useLayoutEffect(() => {
+    // Se anota también con el panel cerrado: al reabrirlo, la lista se coloca sin animar.
+    const previous = centeredFor.current
+    centeredFor.current = { pdf, open }
     const list = listRef.current
     const thumb = list?.querySelector<HTMLElement>(`.thumb[data-index="${currentPage - 1}"]`)
-    if (list && thumb) scrollIntoViewWithin(list, thumb)
-  }, [currentPage, open])
+    if (!list || !thumb) return
+    centerWithin(list, thumb, previous.pdf === pdf && previous.open === open)
+  }, [currentPage, open, pdf])
 
   if (!doc) return null
 
@@ -123,11 +138,13 @@ export function PagesPanel(): JSX.Element | null {
                 borrar, el documento ya tiene otro nº de páginas pero el visor aún
                 carga la versión nueva (antes se pedían páginas inexistentes). */}
             {pdf &&
+              pageSizes &&
               Array.from({ length: pdf.numPages }, (_, i) => (
                 <Thumbnail
                   key={i}
                   pdf={pdf}
                   index={i}
+                  size={pageSizes[i]}
                   selected={selected.has(i)}
                   current={currentPage === i + 1}
                   draggable={!readOnly}
@@ -153,6 +170,8 @@ export function PagesPanel(): JSX.Element | null {
 interface ThumbnailProps {
   pdf: PDFDocumentProxy
   index: number
+  /** Tamaño de la página (puntos): la miniatura ocupa su sitio antes de pintarse. */
+  size: PageSize | undefined
   selected: boolean
   /** Es la página que se está viendo en el visor. */
   current: boolean
@@ -168,10 +187,25 @@ interface ThumbnailProps {
 }
 
 function Thumbnail(props: ThumbnailProps): JSX.Element {
-  const { pdf, index, selected, current, dropAt } = props
+  const { pdf, index, size, selected, current, dropAt } = props
+  const thumbRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const [near, setNear] = useState(index < EAGER_THUMBS)
+
+  // Solo se pintan las miniaturas cercanas a la parte visible de la lista.
+  useEffect(() => {
+    const thumb = thumbRef.current
+    if (!thumb) return
+    const io = new IntersectionObserver((entries) => setNear(entries[0]?.isIntersecting ?? false), {
+      root: thumb.closest('.thumb-list'),
+      rootMargin: `${THUMB_RENDER_MARGIN_PX}px 0px`
+    })
+    io.observe(thumb)
+    return () => io.disconnect()
+  }, [])
 
   useEffect(() => {
+    if (!near) return
     const canvas = canvasRef.current
     if (!canvas) return
     const job = renderThumbnail(pdf, index + 1, canvas, THUMB_WIDTH)
@@ -179,10 +213,23 @@ function Thumbnail(props: ThumbnailProps): JSX.Element {
       if (!isRenderCancelled(err)) console.warn(`Miniatura de la página ${index + 1}:`, err)
     })
     return () => job.cancel()
-  }, [pdf, index])
+  }, [near, pdf, index])
+
+  // Al alejarse, su lienzo se libera en el momento (conserva su tamaño en la lista).
+  useEffect(() => {
+    if (!near) return
+    const canvas = canvasRef.current
+    return () => {
+      if (canvas) {
+        canvas.width = 0
+        canvas.height = 0
+      }
+    }
+  }, [near])
 
   return (
     <div
+      ref={thumbRef}
       className={`thumb${selected ? ' selected' : ''}${current ? ' current' : ''}${dropAt ? ` drop-${dropAt}` : ''}`}
       data-index={index}
       title={`Página ${index + 1}`}
@@ -199,7 +246,11 @@ function Thumbnail(props: ThumbnailProps): JSX.Element {
       }}
       onDragEnd={props.onDragEnd}
     >
-      <canvas ref={canvasRef} className="thumb-canvas" />
+      <canvas
+        ref={canvasRef}
+        className="thumb-canvas"
+        style={size ? { width: THUMB_WIDTH, height: (THUMB_WIDTH * size.height) / size.width } : undefined}
+      />
       <span className="thumb-number">{index + 1}</span>
     </div>
   )

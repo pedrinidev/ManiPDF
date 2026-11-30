@@ -3,11 +3,13 @@ import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { useDocument } from '../state/document.store'
 import { usePdf } from '../state/pdf.context'
 import {
+  releasePage,
   renderPage,
   renderTextLayer,
   isRenderCancelled,
   type PageSize
 } from '../services/pdf-renderer'
+import { useTabPreview } from '../state/tab-preview.context'
 import { AnnotationLayer } from './AnnotationLayer'
 import { SearchHighlightLayer } from './SearchHighlightLayer'
 import { RedactLayer } from './RedactLayer'
@@ -15,20 +17,22 @@ import { LinkLayer } from './LinkLayer'
 import { FormBuilderLayer } from './FormBuilderLayer'
 import { SeparationLayer } from './SeparationLayer'
 import { getRecents, pruneMissingRecents, type RecentDoc } from '../services/recents'
+import { cssScale } from '../services/zoom'
 import logoUrl from '../assets/logo.svg'
 
 /**
  * Margen (px) alrededor de la zona visible en el que las páginas se mantienen
  * pintadas. Fuera de él se liberan canvas y capas, así la memoria queda acotada
  * sea cual sea el zoom o el nº de páginas (al 400 % en una pantalla Retina, una
- * página carta ocupa ~120 MB de canvas).
+ * página Carta ocupa ~220 MB de canvas).
  */
 const RENDER_MARGIN_PX = 1500
 
 /**
  * Vista del visor: las páginas del documento activo en vertical. Cada página
- * ocupa desde el principio su tamaño exacto (pageSizes × zoom), aunque aún no se
- * haya pintado, y solo se pintan las cercanas a la zona visible.
+ * ocupa desde el principio su tamaño exacto (pageSizes × zoom; al 100 %, su tamaño
+ * real), aunque aún no se haya pintado, y solo se pintan las cercanas a la zona
+ * visible.
  */
 export function Viewer(): JSX.Element {
   const { state } = useDocument()
@@ -86,6 +90,8 @@ function PageCanvas({
   const canvasRef = useRef<HTMLCanvasElement>(null)
   // Las primeras páginas se pintan sin esperar al observador (sin parpadeo al abrir).
   const [visible, setVisible] = useState(pageNumber <= 2)
+  const pdfRef = useRef(pdf)
+  pdfRef.current = pdf
 
   useEffect(() => {
     const wrap = wrapRef.current
@@ -105,19 +111,41 @@ function PageCanvas({
     if (!visible) return
     const canvas = canvasRef.current
     if (!canvas) return
+    const wrap = wrapRef.current
+    wrap?.removeAttribute('data-rendered')
     const job = renderPage(pdf, pageNumber, canvas, zoom)
-    job.promise.catch((err) => {
-      if (!isRenderCancelled(err)) console.warn(`No se pudo pintar la página ${pageNumber}:`, err)
-    })
+    job.promise.then(
+      // Ya pintada (lo mira la captura de una pestaña recién separada para quitarse).
+      () => wrap?.setAttribute('data-rendered', ''),
+      (err) => {
+        if (!isRenderCancelled(err)) console.warn(`No se pudo pintar la página ${pageNumber}:`, err)
+      }
+    )
     return () => job.cancel()
   }, [visible, pdf, pageNumber, zoom, dpr])
+
+  // Al alejarse de la vista (o desmontarse) se libera su memoria en el momento: el
+  // lienzo (en una pantalla Retina, ~14 MB por página Carta al 100 %) y lo que pdf.js
+  // guardaba de la página (imágenes decodificadas). Antes esperaban a la recolección de
+  // basura o a dejar la pestaña.
+  useEffect(() => {
+    if (!visible) return
+    const canvas = canvasRef.current
+    return () => {
+      if (canvas) {
+        canvas.width = 0
+        canvas.height = 0
+      }
+      releasePage(pdfRef.current, pageNumber)
+    }
+  }, [visible, pageNumber])
 
   return (
     <div
       ref={wrapRef}
       className="page-wrapper"
       data-page={pageNumber}
-      style={{ width: size.width * zoom, height: size.height * zoom }}
+      style={{ width: size.width * cssScale(zoom), height: size.height * cssScale(zoom) }}
     >
       {visible && (
         <>
@@ -198,6 +226,14 @@ function PasswordPrompt({
 }
 
 function EmptyState(): JSX.Element {
+  const { blank } = useTabPreview()
+  // La ventana de reserva (oculta, para separar pestañas al instante) no enseña el inicio.
+  if (blank) return <div className="empty-state" />
+  return <StartScreen />
+}
+
+/** Pantalla de inicio: abrir un PDF y los recientes. */
+function StartScreen(): JSX.Element {
   const { openDialog, openByPath } = useDocument()
   const [recents, setRecents] = useState<RecentDoc[]>(getRecents)
   // Oculta los recientes que ya no existen (movidos o borrados).

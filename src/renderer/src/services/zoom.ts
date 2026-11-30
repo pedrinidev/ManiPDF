@@ -3,6 +3,19 @@ export const MIN_ZOOM = 0.25
 export const MAX_ZOOM = 4
 export const ZOOM_STEP = 0.25
 
+/**
+ * Píxeles CSS por punto PDF al 100 %. El punto mide 1/72 de pulgada y la pulgada
+ * CSS, 96 px: con este factor la hoja se ve a su tamaño real al 100 % (el mismo
+ * criterio que Acrobat, Chrome o Edge). Antes el 100 % era 1 px por punto y la
+ * hoja se veía al 75 % de su tamaño.
+ */
+export const PDF_TO_CSS_UNITS = 96 / 72
+
+/** Escala de pdf.js (px CSS por punto PDF) para un nivel de zoom del visor. */
+export function cssScale(zoom: number): number {
+  return zoom * PDF_TO_CSS_UNITS
+}
+
 export type ZoomAction = 'in' | 'out' | 'reset'
 
 /** Limita el zoom al rango permitido y lo redondea a centésimas (sin 1.2499999). */

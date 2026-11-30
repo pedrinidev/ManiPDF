@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { IpcChannel } from '@shared/ipc-contract'
-import type { AppApi } from '@shared/ipc-contract'
+import type { AppApi, TabAdoptDTO, TabDropPreviewDTO, TabPreviewDTO } from '@shared/ipc-contract'
 
 /**
  * API que el renderer ve como `window.api`.
@@ -109,7 +109,52 @@ const api: AppApi = {
     },
     closeRequestAck: () => ipcRenderer.send('app:close-request-ack'),
     closeRequestDone: (approved) => ipcRenderer.send('app:close-request-done', approved),
-    confirmUnsaved: (opts) => ipcRenderer.invoke('app:confirm-unsaved', opts)
+    confirmUnsaved: (opts) => ipcRenderer.invoke('app:confirm-unsaved', opts),
+    setDocuments: (docs) => ipcRenderer.send('app:set-documents', docs),
+    focusDocument: (filePath) => ipcRenderer.invoke('app:focus-document', filePath),
+    newWindow: () => ipcRenderer.send('app:new-window')
+  },
+  tabs: {
+    prewarm: () => ipcRenderer.send('tabs:prewarm'),
+    reportStrip: (strip) => ipcRenderer.send('tabs:strip', strip),
+    detach: (info) => ipcRenderer.invoke('tabs:drag-detach', info),
+    dragMove: (point) => ipcRenderer.send('tabs:drag-move', point),
+    reattach: () => ipcRenderer.send('tabs:drag-reattach'),
+    dragEnd: (info) => ipcRenderer.invoke('tabs:drag-end', info),
+    onPreview: (cb) => {
+      const handler = (_e: unknown, preview: TabPreviewDTO | null): void => cb(preview)
+      ipcRenderer.on('tabs:preview', handler)
+      return () => ipcRenderer.removeListener('tabs:preview', handler)
+    },
+    onDropPreview: (cb) => {
+      const handler = (_e: unknown, preview: TabDropPreviewDTO | null): void => cb(preview)
+      ipcRenderer.on('tabs:drop-preview', handler)
+      return () => ipcRenderer.removeListener('tabs:drop-preview', handler)
+    },
+    onAdopt: (cb) => {
+      const handler = (_e: unknown, adopt: TabAdoptDTO): void => cb(adopt)
+      ipcRenderer.on('tabs:adopt', handler)
+      return () => ipcRenderer.removeListener('tabs:adopt', handler)
+    },
+    moveToNewWindow: (docId) => ipcRenderer.invoke('tabs:move-to-new-window', docId),
+    takeInitial: () => ipcRenderer.invoke('tabs:take-initial'),
+    adopted: (docId) => ipcRenderer.send('tabs:adopted', docId),
+    onStateRequest: (cb) => {
+      const handler = (_e: unknown, request: { requestId: string; docId: string }): void => cb(request)
+      ipcRenderer.on('tabs:state-request', handler)
+      return () => ipcRenderer.removeListener('tabs:state-request', handler)
+    },
+    stateResponse: (requestId, state) => ipcRenderer.send('tabs:state-response', requestId, state),
+    onReleased: (cb) => {
+      const handler = (_e: unknown, docId: string): void => cb(docId)
+      ipcRenderer.on('tabs:released', handler)
+      return () => ipcRenderer.removeListener('tabs:released', handler)
+    },
+    onActivate: (cb) => {
+      const handler = (_e: unknown, docId: string): void => cb(docId)
+      ipcRenderer.on('tabs:activate', handler)
+      return () => ipcRenderer.removeListener('tabs:activate', handler)
+    }
   }
 }
 

@@ -11,10 +11,12 @@ import {
   type Dispatch,
   type JSX
 } from 'react'
-import type { DocumentId, OpenDocumentDTO } from '@shared/ipc-contract'
+import type { DocumentId, OpenDocumentDTO, TabStateDTO, TabTransferDTO } from '@shared/ipc-contract'
 import { documentClient, ClientError } from '../services/document.client'
 import { addRecent, removeRecent } from '../services/recents'
 import { clampZoom, nextZoom, type ZoomAction } from '../services/zoom'
+import type { ViewPosition } from '../services/navigation-math'
+import { moveToGap } from '@shared/tab-order'
 
 /** Pila de deshacer/rehacer por documento: snapshots (bytes) del PDF. */
 interface DocHistory {
@@ -113,6 +115,8 @@ type Action =
   | { type: 'MARK_SAVED'; id: DocumentId; filePath: string }
   | { type: 'UNDO'; id: DocumentId; doc: OpenDocumentDTO }
   | { type: 'REDO'; id: DocumentId; doc: OpenDocumentDTO }
+  | { type: 'ADOPTED'; doc: OpenDocumentDTO; state: TabStateDTO; index: number | null; activate: boolean }
+  | { type: 'MOVE_TAB'; id: DocumentId; gap: number }
 
 function reducer(state: InternalState, action: Action): InternalState {
   switch (action.type) {
@@ -131,8 +135,10 @@ function reducer(state: InternalState, action: Action): InternalState {
     case 'DOC_UPDATED': {
       // Guarda el estado ANTERIOR en la pila de deshacer y limpia rehacer.
       const prev = state.docs.find((d) => d.id === action.doc.id)
+      // Resultado de una operación sobre una pestaña que ya se movió a otra ventana.
+      if (!prev) return state
       const h = state.history[action.doc.id] ?? { undo: [], redo: [] }
-      const undo = prev ? trimHistory([...h.undo, prev.data]) : h.undo
+      const undo = trimHistory([...h.undo, prev.data])
       return {
         ...state,
         docs: state.docs.map((d) => (d.id === action.doc.id ? action.doc : d)),
@@ -144,6 +150,7 @@ function reducer(state: InternalState, action: Action): InternalState {
     case 'DOC_REPLACED':
       // Reemplaza los bytes del doc SIN tocar el historial (p. ej. al descifrar
       // un PDF protegido: es el mismo documento, no una edición que deshacer).
+      if (!state.docs.some((d) => d.id === action.doc.id)) return state
       return {
         ...state,
         docs: state.docs.map((d) => (d.id === action.doc.id ? action.doc : d)),
@@ -223,6 +230,30 @@ function reducer(state: InternalState, action: Action): InternalState {
         error: null
       }
     }
+    case 'ADOPTED': {
+      // Pestaña que llega de otra ventana, con su historial y su zoom.
+      if (state.docs.some((d) => d.id === action.doc.id)) return state
+      const docs = [...state.docs]
+      const at = action.index === null ? docs.length : Math.min(Math.max(action.index, 0), docs.length)
+      docs.splice(at, 0, action.doc)
+      return {
+        ...state,
+        docs,
+        activeId: action.activate || !state.activeId ? action.doc.id : state.activeId,
+        status: 'ready',
+        error: null,
+        zooms: { ...state.zooms, [action.doc.id]: clampZoom(action.state.zoom) },
+        history: {
+          ...state.history,
+          [action.doc.id]: { undo: trimHistory(action.state.undo), redo: trimHistory(action.state.redo) }
+        }
+      }
+    }
+    case 'MOVE_TAB': {
+      const from = state.docs.findIndex((d) => d.id === action.id)
+      if (from === -1) return state
+      return { ...state, docs: moveToGap(state.docs, from, action.gap) }
+    }
     default:
       return state
   }
@@ -251,6 +282,12 @@ interface DocumentContextValue {
   setZoom: (zoom: number) => void
   /** Acercar / alejar / 100 % sobre el zoom actual del documento activo. */
   zoomStep: (action: ZoomAction) => void
+  /**
+   * Dónde se dejó cada documento (página y posición): al volver a su pestaña se
+   * restaura. Lo guarda y lo lee la navegación; no provoca renders.
+   */
+  getView: (id: DocumentId) => ViewPosition | null
+  saveView: (id: DocumentId, view: ViewPosition) => void
   /** Reemplaza el documento (por id) tras una edición. */
   applyDocUpdate: (doc: OpenDocumentDTO) => void
   /** Reemplaza el documento sin registrar en el historial (p. ej. al descifrar). */
@@ -286,6 +323,18 @@ interface DocumentContextValue {
   redo: () => Promise<void>
   canUndo: boolean
   canRedo: boolean
+  /**
+   * Pestañas entre ventanas. `exportTabState` reúne lo que viaja con una pestaña
+   * (graba antes lo que se esté editando en ella; null si no se pudo). `adoptTab` la
+   * recibe (en el hueco `gap` o al final) y `releaseTab` la quita sin cerrar el
+   * documento (ya está en otra ventana). `moveTab` la reordena en la barra.
+   */
+  exportTabState: (id: DocumentId) => Promise<TabStateDTO | null>
+  adoptTab: (transfer: TabTransferDTO, gap?: number) => void
+  releaseTab: (id: DocumentId) => void
+  moveTab: (id: DocumentId, gap: number) => void
+  /** Lleva una pestaña a una ventana nueva. */
+  moveToNewWindow: (id: DocumentId) => Promise<void>
 }
 
 const DocumentContext = createContext<DocumentContextValue | null>(null)
@@ -296,6 +345,19 @@ export function DocumentProvider({ children }: { children: ReactNode }): JSX.Ele
   // Id de la pestaña del manual abierto en la primera ejecución: al cerrarla se
   // ofrece guardarlo (solo esa vez).
   const firstRunManualRef = useRef<DocumentId | null>(null)
+
+  // Posición de cada documento (ver getView/saveView). En una referencia y no en el
+  // estado: cambia con cada desplazamiento y no debe repintar la app.
+  const viewsRef = useRef(new Map<DocumentId, ViewPosition>())
+  const getView = useCallback((id: DocumentId) => viewsRef.current.get(id) ?? null, [])
+  const saveView = useCallback((id: DocumentId, view: ViewPosition) => {
+    viewsRef.current.set(id, view)
+  }, [])
+  // Las posiciones de los documentos cerrados se olvidan.
+  useEffect(() => {
+    const open = new Set(internal.docs.map((d) => d.id))
+    for (const id of viewsRef.current.keys()) if (!open.has(id)) viewsRef.current.delete(id)
+  }, [internal.docs])
 
   // ---- Coordinador de modo de edición (Anotar / Crear campos / Censurar) -----
   // Solo un modo activo a la vez. Cada modo registra si tiene cambios sin grabar y
@@ -384,6 +446,12 @@ export function DocumentProvider({ children }: { children: ReactNode }): JSX.Ele
         dispatch({ type: 'SET_ACTIVE', id: existing.id })
         return
       }
+      // Abierto en otra ventana: se trae esa ventana con su pestaña (no dos copias).
+      if (doc.filePath && (await window.api.app.focusDocument(doc.filePath))) {
+        await documentClient.close(doc.id).catch(() => {})
+        dispatch({ type: 'OPEN_CANCELLED' })
+        return
+      }
       dispatch({ type: 'LOADED', doc })
       addRecent(doc.filePath, doc.fileName)
     } catch (err) {
@@ -400,6 +468,8 @@ export function DocumentProvider({ children }: { children: ReactNode }): JSX.Ele
         dispatch({ type: 'SET_ACTIVE', id: existing.id })
         return
       }
+      // Abierto en otra ventana: se trae esa ventana con su pestaña (no dos copias).
+      if (await window.api.app.focusDocument(filePath)) return
       dispatch({ type: 'LOADING' })
       try {
         const doc = await documentClient.openPath(filePath)
@@ -441,6 +511,16 @@ export function DocumentProvider({ children }: { children: ReactNode }): JSX.Ele
   useEffect(() => {
     window.api.app.setDirty(anyDirty)
   }, [anyDirty])
+
+  // Y de qué documentos tiene esta ventana: así no se abre el mismo archivo en dos
+  // ventanas y, al cerrar esta, se liberan los suyos.
+  const docsKey = internal.docs.map((d) => `${d.id}\u0000${d.filePath ?? ''}\u0000${d.fileName}`).join('\u0001')
+  useEffect(() => {
+    window.api.app.setDocuments(
+      internal.docs.map((d) => ({ id: d.id, filePath: d.filePath, fileName: d.fileName }))
+    )
+    // Solo cuando cambian las pestañas, sus rutas o nombres, no con cada edición.
+  }, [docsKey])
 
   // Graba la edición en curso (si la hay) antes de guardar/cerrar/exportar.
   // Lanza PendingEditsError si no se pudo grabar.
@@ -633,6 +713,73 @@ export function DocumentProvider({ children }: { children: ReactNode }): JSX.Ele
   const reportError = useCallback((message: string) => dispatch({ type: 'ERROR', message }), [])
   const clearError = useCallback(() => dispatch({ type: 'CLEAR_ERROR' }), [])
 
+  // ---- Pestañas entre ventanas ------------------------------------------------
+  // Lo último confirmado, para las peticiones del main (llegan fuera de React).
+  const latest = useRef({ internal, editMode, hasUnsavedEdits, flushPendingEdits })
+  latest.current = { internal, editMode, hasUnsavedEdits, flushPendingEdits }
+  // Espera al siguiente render confirmado (tras grabar una edición en curso).
+  const commitWaiters = useRef<(() => void)[]>([])
+  useEffect(() => {
+    const waiters = commitWaiters.current.splice(0)
+    waiters.forEach((resolve) => resolve())
+  })
+  const nextCommit = useCallback(
+    () =>
+      new Promise<void>((resolve) => {
+        commitWaiters.current.push(resolve)
+        setTimeout(resolve, 500) // por si no hay nada que repintar
+      }),
+    []
+  )
+
+  const exportTabState = useCallback(
+    async (id: DocumentId): Promise<TabStateDTO | null> => {
+      const now = latest.current
+      // Lo que se esté editando en la pestaña se graba antes, como al guardar.
+      if (id === now.internal.activeId && now.editMode && now.hasUnsavedEdits) {
+        if (!(await now.flushPendingEdits())) return null
+        await nextCommit()
+      }
+      const state = latest.current.internal
+      if (!state.docs.some((d) => d.id === id)) return null
+      const history = state.history[id] ?? { undo: [], redo: [] }
+      return {
+        undo: history.undo,
+        redo: history.redo,
+        zoom: state.zooms[id] ?? 1,
+        view: viewsRef.current.get(id) ?? null,
+        firstRunManual: firstRunManualRef.current === id
+      }
+    },
+    [nextCommit]
+  )
+
+  const adoptTab = useCallback((transfer: TabTransferDTO, gap?: number) => {
+    const { doc, state } = transfer
+    const now = latest.current
+    if (!now.internal.docs.some((d) => d.id === doc.id)) {
+      if (state.view) viewsRef.current.set(doc.id, state.view)
+      if (state.firstRunManual) firstRunManualRef.current = doc.id
+      // Con una edición sin grabar en esta ventana no se cambia de pestaña (se
+      // perdería): la recibida queda en la barra.
+      const activate = !(now.editMode && now.hasUnsavedEdits)
+      dispatch({ type: 'ADOPTED', doc, state, index: gap ?? null, activate })
+    }
+    window.api.tabs.adopted(doc.id)
+  }, [])
+
+  const releaseTab = useCallback((id: DocumentId) => {
+    if (firstRunManualRef.current === id) firstRunManualRef.current = null
+    dispatch({ type: 'CLOSED', id })
+  }, [])
+
+  const moveTab = useCallback((id: DocumentId, gap: number) => dispatch({ type: 'MOVE_TAB', id, gap }), [])
+
+  const moveToNewWindow = useCallback(async (id: DocumentId) => {
+    const result = await window.api.tabs.moveToNewWindow(id)
+    if (!result.ok) dispatch({ type: 'ERROR', message: result.error.message })
+  }, [])
+
   return (
     <DocumentContext.Provider
       value={{
@@ -647,6 +794,8 @@ export function DocumentProvider({ children }: { children: ReactNode }): JSX.Ele
         setActive,
         setZoom,
         zoomStep,
+        getView,
+        saveView,
         applyDocUpdate,
         replaceDoc,
         reportError,
@@ -660,7 +809,12 @@ export function DocumentProvider({ children }: { children: ReactNode }): JSX.Ele
         undo,
         redo,
         canUndo,
-        canRedo
+        canRedo,
+        exportTabState,
+        adoptTab,
+        releaseTab,
+        moveTab,
+        moveToNewWindow
       }}
     >
       {children}

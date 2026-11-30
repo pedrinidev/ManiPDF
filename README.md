@@ -51,7 +51,8 @@ Los instaladores quedan como *artifacts* del workflow.
 ## Estado actual
 
 **Fases 1–4 completas:**
-- **document + viewer:** abrir/guardar/cerrar, metadata, visor con zoom
+- **document + viewer:** abrir/guardar/cerrar, metadata, visor con zoom (100 % = tamaño real); cada pestaña recuerda su zoom y su posición; memoria acotada también en documentos escaneados largos
+- **ventanas:** varias ventanas; las pestañas se arrastran como en Chrome: se reordenan en vivo, al sacarlas aparece al instante una ventana que sigue al ratón y sobre otra ventana se unen a ella (Esc cancela)
 - **pages:** rotar, borrar, reordenar (drag&drop), duplicar, insertar, extraer, miniaturas
 - **annotations:** resaltar, subrayar, rectángulo, dibujo, notas, **texto** y **firma/imagen** + grabar en el PDF
 - **security:** proteger con contraseña y permisos

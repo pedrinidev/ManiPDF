@@ -1,3 +1,5 @@
+import type { TabViewDTO } from '@shared/ipc-contract'
+
 /**
  * Lógica pura de navegación entre páginas (sin DOM ni React): testeable en
  * aislamiento. El acceso al DOM vive en `navigate.ts` y el estado en
@@ -47,3 +49,19 @@ export function pageIndexAt(
   }
   return lo
 }
+
+/**
+ * Desplazamiento que deja un elemento centrado en vertical dentro de su lista
+ * desplazable. Todo en las mismas coordenadas (p. ej. getBoundingClientRect): el
+ * resultado se suma al scrollTop actual. 0 si ya está centrado.
+ */
+export function centerDelta(list: PageSpan, item: PageSpan): number {
+  return (item.top + item.bottom) / 2 - (list.top + list.bottom) / 2
+}
+
+/**
+ * Punto del documento que se está viendo (página, posición dentro de ella y centro
+ * horizontal): con él cada pestaña vuelve a donde se dejó, también en otra ventana,
+ * y el zoom conserva lo que había en pantalla.
+ */
+export type ViewPosition = TabViewDTO

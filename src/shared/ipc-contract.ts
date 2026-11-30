@@ -411,6 +411,128 @@ export interface InkCoverage {
   k: number
 }
 
+// ---------------------------------------------------------------------------
+// Ventanas y pestañas. Cada ventana tiene sus pestañas; una pestaña se puede
+// mover a otra ventana (arrastrándola o con «Mover a una ventana nueva»). El
+// documento sigue en el main; lo que viaja es su estado en la interfaz.
+// ---------------------------------------------------------------------------
+
+/** Documento abierto en una ventana (lo que el main necesita saber de cada pestaña). */
+export interface WindowDocumentDTO {
+  id: DocumentId
+  filePath: string | null
+  /** Nombre que muestra la pestaña (para la pestaña provisional al arrastrarla). */
+  fileName: string
+}
+
+/** Punto del documento que se está viendo. */
+export interface TabViewDTO {
+  /** Página (1-based) que está en la línea de referencia. */
+  page: number
+  /** Dónde cae esa línea dentro de la página (0 = borde superior, 1 = inferior). */
+  fraction: number
+  /** Centro horizontal visible, como fracción del ancho desplazable. */
+  centerX: number
+}
+
+/** Estado de una pestaña que vive en la interfaz y viaja con ella a otra ventana. */
+export interface TabStateDTO {
+  /** Historial de deshacer/rehacer (snapshots del PDF). */
+  undo: Uint8Array[]
+  redo: Uint8Array[]
+  zoom: number
+  /** Dónde se estaba viendo (null = desde el principio). */
+  view: TabViewDTO | null
+  /** Es el manual de la primera ejecución (al cerrarlo se ofrece guardar una copia). */
+  firstRunManual: boolean
+}
+
+/** Pestaña que llega a otra ventana: el documento tal como está en el main + su estado. */
+export interface TabTransferDTO {
+  doc: OpenDocumentDTO
+  state: TabStateDTO
+}
+
+/** Rectángulo en px CSS (coordenadas de la ventana, salvo que se diga otra cosa). */
+export interface RectDTO {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/**
+ * Barra de pestañas de una ventana, en coordenadas de la ventana: el main la usa para
+ * saber sobre qué barra (y en qué hueco) está una pestaña arrastrada desde otra.
+ * `bar` es null si la ventana no tiene pestañas (toda la ventana acepta la pestaña).
+ */
+export interface TabStripDTO {
+  bar: RectDTO | null
+  /** Extensión horizontal de cada pestaña, en orden. */
+  tabs: { left: number; right: number }[]
+}
+
+/** La pestaña arrastrada sale de la barra de su ventana. */
+export interface TabDetachDTO {
+  docId: DocumentId
+  /**
+   * Punto del puntero dentro de una ventana nueva cuya primera pestaña fuera la
+   * arrastrada (px desde la esquina del contenido): la ventana se coloca para que ese
+   * punto quede bajo el puntero.
+   */
+  grabX: number
+  grabY: number
+  /**
+   * Dónde se pulsó la pestaña en esta ventana (px desde la esquina del contenido): si
+   * se arrastra la ventana entera, ese punto sigue bajo el puntero.
+   */
+  pressX: number
+  pressY: number
+  /** Posición del puntero en la pantalla. */
+  screenX: number
+  screenY: number
+}
+
+/** Posición del puntero en la pantalla durante el arrastre. */
+export interface TabPointDTO {
+  screenX: number
+  screenY: number
+}
+
+/** Fin del arrastre de una pestaña, en la ventana de origen. */
+export interface TabDragEndDTO extends TabPointDTO {
+  /** Esc: la pestaña vuelve a su sitio (y la ventana movida, a su posición). */
+  cancelled: boolean
+}
+
+/**
+ * Cómo acabó el arrastre separado de la barra: la pestaña se fue a otra ventana
+ * (`moved`), su ventana se quedó donde se soltó (`stayed`, era su única pestaña) o
+ * vuelve a su sitio (`cancelled`).
+ */
+export type TabDragOutcome = 'moved' | 'stayed' | 'cancelled'
+
+/**
+ * Para la ventana de reserva mientras se arrastra una pestaña fuera de su ventana: la
+ * pestaña provisional y la captura de la ventana de origen (JPEG; null hasta tenerla).
+ */
+export interface TabPreviewDTO {
+  fileName: string
+  image: Uint8Array | null
+}
+
+/** Pestaña arrastrada desde otra ventana sobre la barra de esta: dónde caería. */
+export interface TabDropPreviewDTO {
+  index: number
+  fileName: string
+}
+
+/** El main entrega una pestaña a esta ventana (en el hueco `index`). */
+export interface TabAdoptDTO {
+  transfer: TabTransferDTO
+  index: number
+}
+
 /** Mapa de canal -> firma (request, response). Habilita tipado fuerte del bridge. */
 export interface IpcApi {
   [IpcChannel.DocumentOpen]: {
@@ -757,5 +879,57 @@ export interface AppApi {
       detail: string
       saveLabel: string
     }): Promise<'save' | 'cancel' | 'discard'>
+    /**
+     * Documentos abiertos en esta ventana, en orden. Con ellos el main evita abrir dos
+     * veces el mismo archivo en dos ventanas y cierra los que quedan al cerrarla.
+     */
+    setDocuments(docs: WindowDocumentDTO[]): void
+    /**
+     * Si el archivo ya está abierto en OTRA ventana, la trae al frente con esa pestaña
+     * activa y devuelve true: no hay que abrirlo otra vez.
+     */
+    focusDocument(filePath: string): Promise<boolean>
+    /** Abre una ventana nueva, vacía. */
+    newWindow(): void
+  }
+  /** Mover pestañas entre ventanas (arrastrándolas o con el menú de la pestaña). */
+  tabs: {
+    /** Empezó a arrastrarse una pestaña: el main prepara la ventana de reserva. */
+    prewarm(): void
+    /** Geometría de la barra de pestañas de esta ventana (cuando cambia). */
+    reportStrip(strip: TabStripDTO): void
+    /**
+     * La pestaña arrastrada sale de la barra: el main muestra una ventana con ella bajo
+     * el puntero (`detached`) o, si es la única de la ventana, mueve la ventana entera
+     * (`window`; `none` si no se puede, p. ej. en pantalla completa). Resuelve cuando la
+     * captura de la ventana ya está hecha.
+     */
+    detach(info: TabDetachDTO): Promise<IpcResult<'detached' | 'window' | 'none'>>
+    /** El puntero se movió (pestaña fuera de su barra). */
+    dragMove(point: TabPointDTO): void
+    /** La pestaña separada vuelve a la barra de su ventana (se oculta la ventana nueva). */
+    reattach(): void
+    /** Se soltó (o se canceló con Esc) la pestaña separada de su barra. */
+    dragEnd(info: TabDragEndDTO): Promise<IpcResult<TabDragOutcome>>
+    /** (Ventana de reserva) pestaña provisional y captura mientras se arrastra; null = nada. */
+    onPreview(cb: (preview: TabPreviewDTO | null) => void): () => void
+    /** Pestaña de otra ventana sobre la barra de esta: dónde caería (null = ya no está). */
+    onDropPreview(cb: (preview: TabDropPreviewDTO | null) => void): () => void
+    /** El main entrega una pestaña a esta ventana. */
+    onAdopt(cb: (adopt: TabAdoptDTO) => void): () => void
+    /** Mueve una pestaña de esta ventana a una ventana nueva. */
+    moveToNewWindow(docId: DocumentId): Promise<IpcResult<void>>
+    /** Pestaña con la que se abrió esta ventana (si se creó al separar una), o null. */
+    takeInitial(): Promise<TabTransferDTO | null>
+    /** La pestaña recibida ya se muestra aquí: el main la quita de la ventana de origen. */
+    adopted(docId: DocumentId): void
+    /** El main pide el estado de una pestaña de esta ventana para moverla a otra. */
+    onStateRequest(cb: (request: { requestId: string; docId: DocumentId }) => void): () => void
+    /** Respuesta a `onStateRequest` (null si no se pudo, p. ej. cambios sin grabar que fallaron). */
+    stateResponse(requestId: string, state: TabStateDTO | null): void
+    /** La pestaña ya está en otra ventana: quitarla de esta SIN cerrar el documento. */
+    onReleased(cb: (docId: DocumentId) => void): () => void
+    /** Se pidió abrir en otra ventana un archivo que está aquí: activar su pestaña. */
+    onActivate(cb: (docId: DocumentId) => void): () => void
   }
 }

@@ -1,5 +1,14 @@
 import { describe, it, expect } from 'vitest'
-import { clampZoom, nextZoom, zoomActionForKey, zoomFromWheel, MAX_ZOOM, MIN_ZOOM } from './zoom'
+import {
+  clampZoom,
+  cssScale,
+  nextZoom,
+  zoomActionForKey,
+  zoomFromWheel,
+  MAX_ZOOM,
+  MIN_ZOOM,
+  PDF_TO_CSS_UNITS
+} from './zoom'
 
 const key = (k: string, mods: Partial<{ metaKey: boolean; ctrlKey: boolean; altKey: boolean }> = {}) => ({
   key: k,
@@ -57,5 +66,18 @@ describe('zoomFromWheel (pellizco / Ctrl + rueda)', () => {
   it('respeta los límites', () => {
     expect(zoomFromWheel(MAX_ZOOM, -1000)).toBe(MAX_ZOOM)
     expect(zoomFromWheel(MIN_ZOOM, 1000)).toBe(MIN_ZOOM)
+  })
+})
+
+describe('cssScale (100 % = tamaño real)', () => {
+  it('al 100 % una pulgada (72 pt) ocupa una pulgada CSS (96 px)', () => {
+    expect(PDF_TO_CSS_UNITS).toBeCloseTo(96 / 72)
+    expect(72 * cssScale(1)).toBeCloseTo(96)
+  })
+
+  it('una hoja Carta mide 8,5 × 11 pulgadas CSS al 100 % y el doble al 200 %', () => {
+    expect(612 * cssScale(1)).toBeCloseTo(8.5 * 96)
+    expect(792 * cssScale(1)).toBeCloseTo(11 * 96)
+    expect(612 * cssScale(2)).toBeCloseTo(17 * 96)
   })
 })

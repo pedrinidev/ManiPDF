@@ -1,3 +1,5 @@
+import { centerDelta, type ViewPosition } from './navigation-math'
+
 /**
  * Acciones de navegación sobre el DOM del visor. Desplazan SOLO el contenedor
  * indicado: `scrollIntoView` también desplaza los contenedores padres (aunque
@@ -28,12 +30,30 @@ export function scrollToPage(container: HTMLElement, pageNumber: number): boolea
   return true
 }
 
-/** Hace visible un elemento dentro de su lista desplazable, moviendo solo esa lista. */
-export function scrollIntoViewWithin(container: HTMLElement, el: HTMLElement, margin = 8): void {
+/**
+ * Centra un elemento en vertical dentro de su lista desplazable, moviendo solo esa
+ * lista (en los extremos queda lo más cerca posible). `smooth` anima el
+ * desplazamiento.
+ */
+export function centerWithin(container: HTMLElement, el: HTMLElement, smooth = false): void {
+  const delta = centerDelta(container.getBoundingClientRect(), el.getBoundingClientRect())
+  if (Math.abs(delta) < 1) return
+  container.scrollTo({ top: container.scrollTop + delta, behavior: smooth ? 'smooth' : 'auto' })
+}
+
+/**
+ * Vuelve a un punto del documento (página, posición dentro de ella y centro
+ * horizontal): lo deja en la línea de referencia de la página actual. false si la
+ * página aún no está en el visor.
+ */
+export function scrollToView(container: HTMLElement, view: ViewPosition): boolean {
+  const wrapper = pageWrapper(container, view.page)
+  if (!wrapper) return false
   const box = container.getBoundingClientRect()
-  const r = el.getBoundingClientRect()
-  if (r.top < box.top + margin) container.scrollTop -= box.top + margin - r.top
-  else if (r.bottom > box.bottom - margin) container.scrollTop += r.bottom - (box.bottom - margin)
+  const r = wrapper.getBoundingClientRect()
+  container.scrollTop += r.top + view.fraction * r.height - (box.top + CURRENT_PAGE_PROBE)
+  container.scrollLeft = view.centerX * container.scrollWidth - container.clientWidth / 2
+  return true
 }
 
 /** Abre una URL externa en el navegador del sistema (filtra esquemas inseguros). */

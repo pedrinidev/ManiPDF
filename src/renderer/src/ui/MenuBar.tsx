@@ -24,8 +24,21 @@ import { zoomActionForKey } from '../services/zoom'
 
 /** Barra de menú superior (Archivo / Editar / Ver / Herramientas) estilo escritorio. */
 export function MenuBar(): JSX.Element {
-  const { state, openDialog, save, saveAs, print, closeDoc, zoomStep, hasUnsavedEdits, undo, redo, canUndo, canRedo } =
-    useDocument()
+  const {
+    state,
+    openDialog,
+    save,
+    saveAs,
+    print,
+    closeDoc,
+    zoomStep,
+    hasUnsavedEdits,
+    undo,
+    redo,
+    canUndo,
+    canRedo,
+    moveToNewWindow
+  } = useDocument()
   const { start: startRedact } = useRedact()
   const { start: startFields } = useFormBuilder()
   const { start: startSeparations } = useSeparations()
@@ -60,6 +73,11 @@ export function MenuBar(): JSX.Element {
         case 'o': // Abrir
           e.preventDefault()
           openDialog()
+          break
+        case 'n': // Nueva ventana
+          if (e.shiftKey || e.altKey) return
+          e.preventDefault()
+          window.api.app.newWindow()
           break
         case 's': // Guardar / Guardar como (con Shift)
           if (!hasDoc) return
@@ -100,6 +118,10 @@ export function MenuBar(): JSX.Element {
             <span>Abrir…</span>
             <kbd>{modKey}O</kbd>
           </button>
+          <button className="btn menu-item" onClick={() => window.api.app.newWindow()}>
+            <span>Nueva ventana</span>
+            <kbd>{modKey}N</kbd>
+          </button>
           <button className="btn menu-item" onClick={save} disabled={!hasDoc}>
             <span>Guardar</span>
             <kbd>{modKey}S</kbd>
@@ -123,6 +145,14 @@ export function MenuBar(): JSX.Element {
           <ConvertDialog />
           <CombineDialog />
           <div className="menu-sep" />
+          <button
+            className="btn menu-item"
+            onClick={() => doc && moveToNewWindow(doc.id)}
+            disabled={!hasDoc || state.docs.length < 2}
+            title="También arrastrando la pestaña fuera de la ventana"
+          >
+            <span>Mover pestaña a una ventana nueva</span>
+          </button>
           <button className="btn menu-item" onClick={() => closeDoc()} disabled={!hasDoc}>
             <span>Cerrar pestaña</span>
             <kbd>{modKey}W</kbd>

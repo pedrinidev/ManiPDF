@@ -5,6 +5,8 @@ import type { OcrInputPage } from '@shared/ipc-contract'
 // Vite resuelve esto a una URL del worker empaquetado.
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import { keepImagesSmooth } from './canvas-smoothing'
+import { usableScale, viewerCanvasScale } from './canvas-limits'
+import { cssScale } from './zoom'
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
 
@@ -144,9 +146,9 @@ export function isPasswordError(err: unknown): 'need' | 'wrong' | null {
 }
 
 /**
- * Renderiza una página en el canvas visible al nivel de zoom dado (con la
- * densidad de la pantalla, para nitidez en HiDPI). El tamaño CSS del canvas lo
- * fija quien lo muestra.
+ * Renderiza una página en el canvas visible al nivel de zoom dado (100 % = tamaño
+ * real, ver `cssScale`), con la densidad de la pantalla para nitidez en HiDPI. El
+ * tamaño CSS del canvas lo fija quien lo muestra.
  *
  * Se pinta en un lienzo aparte y se vuelca al visible solo al terminar: mientras
  * tanto la página sigue mostrando el render anterior, sin quedarse en blanco. Si
@@ -165,7 +167,8 @@ export function renderPage(
     const page = await pdf.getPage(pageNumber)
     if (cancelled) throw new RenderCancelledError()
     const dpr = window.devicePixelRatio || 1
-    const viewport = page.getViewport({ scale: zoom * dpr })
+    const scale = viewerCanvasScale(page.getViewport({ scale: 1 }), cssScale(zoom), dpr)
+    const viewport = page.getViewport({ scale })
 
     const work = document.createElement('canvas')
     work.width = Math.ceil(viewport.width)
@@ -207,9 +210,10 @@ export function renderTextLayer(
   const promise = (async () => {
     const page = await pdf.getPage(pageNumber)
     if (cancelled) throw new RenderCancelledError()
-    const viewport = page.getViewport({ scale: zoom })
+    const scale = cssScale(zoom)
+    const viewport = page.getViewport({ scale })
     container.replaceChildren()
-    container.style.setProperty('--scale-factor', String(zoom))
+    container.style.setProperty('--scale-factor', String(scale))
     layer = new TextLayer({
       textContentSource: page.streamTextContent(),
       container,
@@ -226,7 +230,24 @@ export function renderTextLayer(
   }
 }
 
-/** Renderiza una miniatura de la página ajustada a un ancho fijo (en px CSS). */
+/**
+ * Libera lo que pdf.js guarda de una página ya pintada: imágenes decodificadas (en un
+ * escaneado, varios MB por página, en la memoria de la GPU) y la lista de operaciones.
+ * Sin esto se acumulaban las de todas las páginas vistas hasta dejar la pestaña. Si
+ * hace falta volver a pintarla, pdf.js lo pide de nuevo. Si hay un render en curso de
+ * esa página, pdf.js espera a que acabe.
+ */
+export function releasePage(pdf: PDFDocumentProxy, pageNumber: number): void {
+  pdf.getPage(pageNumber).then(
+    (page) => page.cleanup(),
+    () => {} // documento ya cerrado: no queda nada que liberar
+  )
+}
+
+/**
+ * Renderiza una miniatura de la página ajustada a un ancho fijo (en px CSS). Al
+ * acabar libera lo que pdf.js guardaba de la página (la miniatura ya está pintada).
+ */
 export function renderThumbnail(
   pdf: PDFDocumentProxy,
   pageNumber: number,
@@ -248,8 +269,12 @@ export function renderThumbnail(
     canvas.style.width = `${targetWidth}px`
     canvas.style.height = `${viewport.height / dpr}px`
 
-    task = page.render({ canvasContext: smoothContext(canvas), viewport })
-    await task.promise
+    try {
+      task = page.render({ canvasContext: smoothContext(canvas), viewport })
+      await task.promise
+    } finally {
+      page.cleanup()
+    }
   })()
   return {
     promise,
@@ -275,20 +300,6 @@ export async function renderPageToJpeg(
   const base = page.getViewport({ scale: 1 }) // dimensiones en puntos
   const jpegBase64 = await rasterizeToJpeg(page, scale, quality)
   return { jpegBase64, widthPt: base.width, heightPt: base.height }
-}
-
-/** Lado y área máximos de canvas fiables en Chromium: por encima, la imagen sale vacía. */
-const MAX_CANVAS_SIDE = 16384
-const MAX_CANVAS_AREA = (16384 * 16384) / 2
-
-/** La escala pedida, reducida lo justo para que el canvas no supere esos límites. */
-function usableScale(base: PageSize, scale: number): number {
-  return Math.min(
-    scale,
-    MAX_CANVAS_SIDE / base.width,
-    MAX_CANVAS_SIDE / base.height,
-    Math.sqrt(MAX_CANVAS_AREA / (base.width * base.height))
-  )
 }
 
 /**

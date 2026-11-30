@@ -1069,6 +1069,8 @@ body[data-platform='darwin'] .menu-bar {
 
 /* ---- Tab bar (multi-documento) ---- */
 .tab-bar {
+  /* Posicionada: referencia de la pestaña fantasma y de las posiciones (offsetLeft). */
+  position: relative;
   display: flex;
   align-items: stretch;
   gap: 2px;
@@ -1076,6 +1078,13 @@ body[data-platform='darwin'] .menu-bar {
   background: #1b1b20;
   border-bottom: 1px solid var(--border);
   overflow-x: auto;
+  user-select: none;
+}
+
+/* Ventana nueva al separar una pestaña: la barra (con la pestaña provisional) queda
+   por encima de la captura de la ventana de origen. */
+.tab-bar.above-preview {
+  z-index: 61;
 }
 
 .tab {
@@ -1092,6 +1101,8 @@ body[data-platform='darwin'] .menu-bar {
   color: var(--text-dim);
   cursor: pointer;
   white-space: nowrap;
+  /* El arrastre lo lleva la app (eventos de puntero), sin gestos del sistema. */
+  touch-action: none;
 }
 
 .tab.active {
@@ -1124,6 +1135,68 @@ body[data-platform='darwin'] .menu-bar {
 .tab-close:hover {
   background: rgba(255, 255, 255, 0.12);
   color: var(--text);
+}
+
+/* Arrastre en la barra: las demás pestañas se apartan con una animación corta; la
+   arrastrada sigue al puntero sin retraso y, al soltarla, se asienta en su hueco. */
+.tab-bar.reordering .tab,
+.tab-bar.receiving .tab,
+.tab-bar.receiving .tab-new {
+  transition: transform 150ms ease;
+}
+
+.tab-bar.reordering .tab.dragging {
+  position: relative;
+  z-index: 1;
+  transition: none;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+}
+
+.tab-bar.reordering .tab.dragging.settling {
+  transition: transform 140ms ease;
+}
+
+/* Hueco donde caerá la pestaña que llega de otra ventana. */
+.tab.phantom {
+  position: absolute;
+  top: 4px;
+  bottom: 0;
+  border-color: var(--accent);
+  border-style: dashed;
+  color: var(--text);
+  pointer-events: none;
+}
+
+/* Pestaña de la ventana nueva mientras se arrastra (aún no es de esta ventana). */
+.tab.provisional {
+  pointer-events: none;
+}
+
+/* Captura de la ventana de origen en la ventana nueva, hasta que el visor pinta. */
+.tab-preview-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  overflow: hidden;
+  background: var(--bg);
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+.tab-preview-overlay.fading {
+  opacity: 0;
+}
+
+.tab-preview-overlay img {
+  display: block;
+  max-width: none;
+}
+
+/* Menú de la pestaña (clic derecho), en el punto del clic. */
+.menu-panel.tab-menu {
+  position: fixed;
+  margin-top: 0;
+  min-width: 230px;
 }
 
 .tab-new {

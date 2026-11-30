@@ -12,13 +12,14 @@ import {
 } from 'react'
 import { useDocument } from './document.store'
 import { usePdf } from './pdf.context'
-import { CURRENT_PAGE_PROBE, pageWrapper, scrollToPage } from '../services/navigate'
-import { clampPage, pageIndexAt } from '../services/navigation-math'
+import { CURRENT_PAGE_PROBE, scrollToPage, scrollToView } from '../services/navigate'
+import { clampPage, pageIndexAt, type ViewPosition } from '../services/navigation-math'
 
 /**
- * Navegación por el documento: qué página se está viendo, saltar a una página y
- * conservar la posición al cambiar el zoom. Lo usan la barra (ir a página), el
- * panel de miniaturas, los marcadores y los enlaces internos.
+ * Navegación por el documento: qué página se está viendo, saltar a una página,
+ * conservar la posición al cambiar el zoom y volver a donde se dejó cada pestaña.
+ * Lo usan la barra (ir a página), el panel de miniaturas, los marcadores y los
+ * enlaces internos.
  */
 interface NavigationContextValue {
   /** Página que se está viendo (1-based). */
@@ -35,11 +36,7 @@ interface NavigationContextValue {
 /** Punto del documento que debe quedar fijo al cambiar el zoom. */
 interface ViewAnchor {
   docId: string
-  page: number
-  /** Posición de la línea de referencia dentro de la página (0 = borde superior). */
-  fraction: number
-  /** Centro horizontal visible, como fracción del ancho desplazable. */
-  centerX: number
+  view: ViewPosition
 }
 
 /** Salto pedido explícitamente: manda mientras el usuario no vuelva a desplazarse. */
@@ -52,7 +49,7 @@ interface PinnedPage {
 const NavigationContext = createContext<NavigationContextValue | null>(null)
 
 export function NavigationProvider({ children }: { children: ReactNode }): JSX.Element {
-  const { state } = useDocument()
+  const { state, getView, saveView } = useDocument()
   const { pdf } = usePdf()
   const docId = state.doc?.id ?? null
   const zoom = state.zoom
@@ -62,10 +59,18 @@ export function NavigationProvider({ children }: { children: ReactNode }): JSX.E
   const [currentPage, setCurrentPage] = useState(1)
   const anchorRef = useRef<ViewAnchor | null>(null)
   const pinnedRef = useRef<PinnedPage | null>(null)
+  /** Pestaña recién activada cuya posición falta restaurar (en cuanto su pdf.js esté en el visor). */
+  const restoreRef = useRef<string | null>(null)
 
-  /** Recalcula la página actual (y el ancla del zoom) a partir de la posición de scroll. */
+  /**
+   * Recalcula la página actual a partir de la posición de scroll y guarda ese punto
+   * (ancla del zoom y posición de la pestaña).
+   */
   const measure = useCallback(() => {
     if (!container || !docId) return
+    // Hasta restaurar la posición de la pestaña, el visor aún muestra otra cosa:
+    // medir ahora guardaría una posición falsa.
+    if (restoreRef.current === docId) return
     const wrappers = container.querySelectorAll<HTMLElement>('.page-wrapper')
     const count = wrappers.length
     if (count === 0) return
@@ -88,8 +93,7 @@ export function NavigationProvider({ children }: { children: ReactNode }): JSX.E
     }
 
     const r = wrappers[index].getBoundingClientRect()
-    anchorRef.current = {
-      docId,
+    const view: ViewPosition = {
       page: index + 1,
       fraction: r.height > 0 ? Math.min(1, Math.max(0, (probe - r.top) / r.height)) : 0,
       centerX:
@@ -97,8 +101,10 @@ export function NavigationProvider({ children }: { children: ReactNode }): JSX.E
           ? (container.scrollLeft + container.clientWidth / 2) / container.scrollWidth
           : 0.5
     }
+    anchorRef.current = { docId, view }
+    saveView(docId, view)
     setCurrentPage(index + 1)
-  }, [container, docId])
+  }, [container, docId, saveView])
 
   // Página actual al desplazarse (como mucho una medición por fotograma).
   useEffect(() => {
@@ -118,12 +124,28 @@ export function NavigationProvider({ children }: { children: ReactNode }): JSX.E
     }
   }, [container, measure])
 
-  // Otro documento: se empieza por la página 1 y se olvidan ancla y salto.
-  useEffect(() => {
-    setCurrentPage(1)
-    anchorRef.current = null
+  // Otra pestaña: se olvida el salto y se vuelve a donde se dejó (o a la página 1 si
+  // es nueva). La posición se restaura cuando su pdf.js llega al visor (abajo).
+  useLayoutEffect(() => {
+    const saved = docId ? getView(docId) : null
+    restoreRef.current = docId
+    anchorRef.current = docId && saved ? { docId, view: saved } : null
     pinnedRef.current = null
-  }, [docId])
+    setCurrentPage(saved?.page ?? 1)
+  }, [docId, getView])
+
+  // Restaura la posición antes del pintado (las páginas ya tienen su tamaño exacto):
+  // la pestaña aparece directamente donde se dejó, con su zoom.
+  useLayoutEffect(() => {
+    if (!container || !pdf || !docId || restoreRef.current !== docId) return
+    const saved = getView(docId)
+    if (!saved || !scrollToView(container, saved)) {
+      container.scrollTop = 0
+      container.scrollLeft = 0
+    }
+    restoreRef.current = null
+    measure()
+  }, [container, pdf, docId, getView, measure])
 
   // Documento cargado o recargado tras editar: medir cuando ya está maquetado.
   useEffect(() => {
@@ -137,13 +159,8 @@ export function NavigationProvider({ children }: { children: ReactNode }): JSX.E
   // así que basta un ajuste antes de pintar.
   useLayoutEffect(() => {
     const anchor = anchorRef.current
-    if (!container || !anchor || anchor.docId !== docId) return
-    const wrapper = pageWrapper(container, anchor.page)
-    if (!wrapper) return
-    const box = container.getBoundingClientRect()
-    const r = wrapper.getBoundingClientRect()
-    container.scrollTop += r.top + anchor.fraction * r.height - (box.top + CURRENT_PAGE_PROBE)
-    container.scrollLeft = anchor.centerX * container.scrollWidth - container.clientWidth / 2
+    if (!container || !anchor || anchor.docId !== docId || restoreRef.current === docId) return
+    scrollToView(container, anchor.view)
     // Solo debe reaccionar al zoom; el resto (contenedor, documento) se lee en el momento.
   }, [zoom])
 

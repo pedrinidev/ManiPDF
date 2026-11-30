@@ -35,6 +35,11 @@ describe('buildMenuTemplate', () => {
     }
   })
 
+  it('macOS: el menú Ventana lista las ventanas abiertas (role window)', () => {
+    const template = buildMenuTemplate('darwin', true, 'ManiPDF')!
+    expect(template.find((m) => m.label === 'Ventana')?.role).toBe('window')
+  })
+
   it('macOS en desarrollo: añade recargar y herramientas de desarrollo', () => {
     const r = roles(buildMenuTemplate('darwin', false, 'ManiPDF')!)
     expect(r).toContain('reload')

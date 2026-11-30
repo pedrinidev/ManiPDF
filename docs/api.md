@@ -263,12 +263,15 @@ Canales sin documento, entre la ventana y el proceso main (`window.api.app`).
 
 | Canal | Tipo | Uso |
 |-------|------|-----|
-| `app:set-dirty` | envío | El renderer informa de si hay cambios sin guardar (aviso al cerrar). |
+| `app:set-dirty` | envío | El renderer informa de si su ventana tiene cambios sin guardar (aviso al cerrar). |
+| `app:set-documents` | envío `{ id, filePath, fileName }[]` (máx. 500) | Pestañas de la ventana, en orden: evita abrir un archivo en dos ventanas, al cerrarla se cierran sus documentos y el nombre rotula la pestaña al arrastrarla a otra ventana. |
+| `app:focus-document` | invoke `filePath` | Si el archivo está abierto en OTRA ventana, la trae al frente con esa pestaña activa → `true` (no hay que abrirlo). |
+| `app:new-window` | envío | Abre una ventana vacía (Archivo › Nueva ventana, Cmd/Ctrl+N). |
 | `app:confirm-unsaved` | invoke `{ message, detail, saveLabel }` | Diálogo nativo Guardar / Cancelar / Descartar → `'save' \| 'cancel' \| 'discard'`. |
-| `app:close-requested` | evento main → renderer | Se cerró la ventana con cambios: el renderer cierra cada documento preguntando (el activo primero). |
-| `app:close-request-ack` / `app:close-request-done` | envío | Recibido / resultado (`true` = cerrar). Si el renderer no confirma en 2 s, aviso nativo de respaldo. Con Cmd+Q, la app sale al terminar. |
-| `app:take-pending-open` | invoke | PDFs que el SO pidió abrir antes de montar la UI. |
-| `app:open-path` | evento main → renderer | El SO pide abrir un PDF con la app ya abierta. |
+| `app:close-requested` | evento main → renderer | Se cerró la ventana con cambios: el renderer cierra cada documento de esa ventana preguntando (el activo primero). |
+| `app:close-request-ack` / `app:close-request-done` | envío | Recibido / resultado (`true` = cerrar). Si el renderer no confirma en 2 s, aviso nativo de respaldo. Con Cmd+Q, cada ventana con cambios pregunta y la app sale al terminar (si se cancela, no sale). |
+| `app:take-pending-open` | invoke | PDFs que el SO pidió abrir antes de montar la UI (los recoge la primera ventana lista). |
+| `app:open-path` | evento main → renderer | El SO pide abrir un PDF con la app ya abierta (va a la última ventana usada). |
 | `app:existing-paths` | invoke `string[]` (máx. 50) | Las rutas que siguen existiendo (los «Recientes» ocultan las demás). |
 | `app:manual-path` | invoke | Ruta del manual empaquetado o `null`. |
 | `app:consume-first-run` | invoke | `true` solo en la primera ejecución. |
@@ -276,6 +279,61 @@ Canales sin documento, entre la ventana y el proceso main (`window.api.app`).
 
 La versión que muestra «Acerca de» se inyecta al compilar desde `package.json`
 (`__APP_VERSION__`).
+
+## Pestañas entre ventanas (`tabs:*`)
+
+Mover una pestaña a otra ventana (`window.api.tabs`); lo coordina `WindowManager`
+(ver [architecture.md](architecture.md#ventanas-y-pestañas)). El arrastre es propio, con
+eventos de puntero (como en Chrome); todo lo que llega se valida en
+`src/main/tab-transfer.ts`.
+
+| Canal | Tipo | Uso |
+|-------|------|-----|
+| `tabs:prewarm` | envío | Empezó a arrastrarse una pestaña de una ventana con varias: el main prepara la ventana de reserva (oculta; se destruye a los 30 s sin usarse). |
+| `tabs:strip` | envío `TabStripDTO` | Geometría de la barra de pestañas de esta ventana (cuando cambia). El main la usa para saber si una pestaña arrastrada desde otra ventana está sobre esta barra y en qué hueco. |
+| `tabs:drag-detach` | invoke `TabDetachDTO` → `IpcResult<'detached' \| 'window' \| 'none'>` | La pestaña sale de su barra: la ventana de reserva aparece bajo el puntero con la pestaña y la captura de esta ventana (`detached`); si era la única, se arrastra la ventana entera (`window`); en pantalla completa no se puede (`none`). Resuelve cuando la captura ya está hecha. |
+| `tabs:drag-move` | envío `TabPointDTO` | El puntero se movió (como mucho ~120 por segundo): la ventana lo sigue y el main mira sobre qué barra está. |
+| `tabs:drag-reattach` | envío | La pestaña separada vuelve a la barra de su ventana: se oculta la ventana que la seguía (sigue el reordenado). |
+| `tabs:drag-end` | invoke `TabDragEndDTO` → `IpcResult<TabDragOutcome>` | Se soltó (o Esc: `cancelled`). Sobre la barra de otra ventana pasa a ella; fuera de toda barra se queda en la ventana que la seguía (`moved`); si era la única, su ventana se queda donde se soltó (`stayed`); `cancelled`: vuelve a su sitio. |
+| `tabs:preview` | evento main → ventana de reserva `TabPreviewDTO \| null` | Pestaña provisional y captura (JPEG) mientras se arrastra; `null` la quita. |
+| `tabs:drop-preview` | evento main → renderer `TabDropPreviewDTO \| null` | Pestaña de otra ventana sobre esta barra: hueco donde caería (pestaña fantasma). |
+| `tabs:adopt` | evento main → renderer `TabAdoptDTO` | Esta ventana recibe la pestaña (en el hueco `index`). |
+| `tabs:move-to-new-window` | invoke `docId` → `IpcResult<void>` | «Mover a una ventana nueva» (menú de la pestaña o Archivo). Error si es la única pestaña. |
+| `tabs:take-initial` | invoke → `TabTransferDTO \| null` | Pestaña con la que se abrió esta ventana («Mover a una ventana nueva»). Marca además que la interfaz ya escucha los mensajes de pestañas (los que llegaron antes se entregan entonces). |
+| `tabs:state-request` | evento main → renderer `{ requestId, docId }` | El main pide el estado de una pestaña para moverla. El renderer graba antes lo que se esté editando en ella. |
+| `tabs:state-response` | envío `requestId, TabStateDTO \| null` | Respuesta (`null` si no se pudo, p. ej. la edición en curso no se pudo grabar). Si no llega en 30 s, el traslado se cancela. |
+| `tabs:adopted` | envío `docId` | La ventana destino ya muestra la pestaña. |
+| `tabs:released` | evento main → renderer `docId` | La pestaña ya está en otra ventana: se quita de esta sin cerrar el documento. Si la ventana se queda sin pestañas, se cierra. |
+| `tabs:activate` | evento main → renderer `docId` | Otra ventana quiso abrir este archivo: se activa su pestaña. |
+
+### DTOs
+
+```ts
+interface TabStateDTO {          // lo que viaja con la pestaña (vive en la interfaz)
+  undo: Uint8Array[]             // historial de deshacer/rehacer (máx. 100 por pila)
+  redo: Uint8Array[]
+  zoom: number
+  view: { page: number; fraction: number; centerX: number } | null  // dónde se estaba viendo
+  firstRunManual: boolean        // manual de la primera ejecución (ofrece guardar copia al cerrar)
+}
+interface TabTransferDTO { doc: OpenDocumentDTO; state: TabStateDTO }  // doc: bytes al día del main
+interface RectDTO { x: number; y: number; width: number; height: number }  // px de la ventana
+interface TabStripDTO {          // barra de una ventana (null: sin pestañas, acepta en toda ella)
+  bar: RectDTO | null
+  tabs: { left: number; right: number }[]  // máx. 500
+}
+interface TabPointDTO { screenX: number; screenY: number }
+interface TabDetachDTO extends TabPointDTO {
+  docId: DocumentId
+  grabX: number; grabY: number   // punto del puntero en una ventana nueva cuya primera pestaña fuera esta
+  pressX: number; pressY: number // dónde se pulsó en esta ventana (si se mueve la ventana entera)
+}
+interface TabDragEndDTO extends TabPointDTO { cancelled: boolean }
+type TabDragOutcome = 'moved' | 'stayed' | 'cancelled'
+interface TabPreviewDTO { fileName: string; image: Uint8Array | null }  // captura JPEG
+interface TabDropPreviewDTO { index: number; fileName: string }
+interface TabAdoptDTO { transfer: TabTransferDTO; index: number }
+```
 
 ## Cómo se consume desde la UI
 

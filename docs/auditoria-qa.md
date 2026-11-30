@@ -102,6 +102,128 @@ antiguas. Ahora la lista usa el mismo pdf.js con el que pinta.
 archivos desde Finder, los diálogos nativos reales y los instaladores de Windows/Linux (los
 genera la CI desde el código confirmado).
 
+## Observaciones de uso (2026-11-28)
+
+Tras usar la 0.1.9, el usuario reportó cuatro puntos más. Se corrigieron en dos fases: primero
+el visor (U4, U5, U7) y después las ventanas (U6).
+
+| ID | Estado | Cambio | Verificación |
+|----|--------|--------|--------------|
+| U4 | ✅ Corregido | Cada pestaña vuelve a donde se dejó, con su zoom: la navegación guarda el punto visible de cada documento y lo restaura antes del pintado; el pdf.js de las últimas 4 pestañas se conserva (cambio instantáneo, sin «Renderizando…»). Una búsqueda activa ya no lleva a la primera coincidencia al cambiar de pestaña | QA de la app real: A al 150 % en la pág. 17 y B en la 9 → al alternar, cada una en su sitio exacto (±2 px) y sin recarga; con 6 pestañas (A fuera de caché) también; girar una página no mueve el visor |
+| U5 | ✅ Corregido | 100 % = tamaño real: 96 px CSS por pulgada (antes 72, la hoja salía al 75 %). Lienzos limitados a 64 Mpx para que el 400 % no dispare la memoria | Tests (`zoom`, `canvas-limits`) + QA: Carta al 100 % = 816 × 1056 px (8,5 × 11 in); capa de texto alineada; A3 al 400 % dentro del límite |
+| U6 | ✅ Corregido | Varias ventanas (`WindowManager` en el main). Las pestañas se arrastran como en Chrome: fuera de la ventana → ventana nueva bajo el puntero; sobre otra ventana → se mueve allí; en la barra → se reordena. También «Mover a una ventana nueva» (clic derecho o Archivo) y Archivo › Nueva ventana (Cmd/Ctrl+N). La pestaña viaja con su historial, zoom y posición; el mismo archivo no se abre en dos ventanas; cerrar una ventana pregunta por sus cambios y libera sus documentos | Tests (`window-geometry`, `tab-transfer`, `tab-drag`) + QA de ventanas (10/10): menú → ventana nueva con B en su página 9, su zoom y su deshacer; arrastre a otra ventana (la de origen, vacía, se cierra); arrastre fuera → ventana en el punto exacto (920, 241); la única pestaña no se separa; reordenar; abrir un archivo ya abierto en otra ventana la activa; cerrar ventana libera sus documentos y pregunta por los cambios |
+| U7 | ✅ Corregido | La miniatura de la página que se ve queda siempre centrada en el panel (suave al pasar de página); las miniaturas tienen su tamaño final desde el principio | QA: centrada (desvío ≤ 1 px) al volver a la pestaña, al desplazar el documento y al hacer clic en una miniatura |
+
+**Regresión:** el QA completo de la app (los 27 pasos de 2026-10-03: abrir, anotar, guardar,
+censurar, OCR, proteger, exportar, unir, comparar, separar, cerrar con cambios…) vuelve a pasar
+27/27 sin errores de consola con estos cambios. Su ayudante para arrastrar en la página daba por
+hecho que la página cabía en pantalla; con el 100 % a tamaño real (1056 px de alto) se ajustó para
+llevar al centro el punto exacto.
+
+**Encontrado y corregido durante el QA de U6:** la ventana de una pestaña soltada fuera
+aparecía donde la ventana de origen y no bajo el puntero (el tamaño se pasaba con la posición de
+la ventana de origen y la pisaba). Test de regresión en `window-geometry.test.ts`.
+
+El arrastre real con el ratón entre ventanas lo resuelve el sistema (macOS/Windows); en el QA se
+simula con los mismos eventos DOM (`dragstart`, `dragover`, `drop`, `dragend`) que recibe la app.
+
+Nota sobre U5: macOS y Windows no informan del tamaño físico de la pantalla, así que «tamaño
+real» sigue el estándar de los visores de PDF (1 pulgada = 96 px CSS). En la mayoría de monitores
+de Windows se acerca mucho al papel; en las pantallas de Mac, más densas, la hoja se ve algo más
+pequeña que el papel, igual que en Chrome o Acrobat.
+
+**Versión 0.1.10 (2026-11-29):** estos cambios forman la 0.1.10. Los instaladores de macOS se
+generaron en local (`dist/`) y la app se instaló en el Mac de pruebas. Prueba de la app instalada:
+«Acerca de» muestra 0.1.10; Carta al 100 % = 816 × 1056 px; cada pestaña vuelve a su sitio y con su
+zoom (A en la pág. 12 al 150 %, B en la 5 al 100 %) sin «Renderizando…»; la miniatura actual queda
+centrada (desvío 0 px); «Mover a una ventana nueva» abre B en otra ventana, en su página y con su
+zoom. Abrir PDFs desde el Finder, desde el terminal o con la app ya abierta crea una sola pestaña
+por archivo. El `.dmg` de Intel sigue llevando el Ghostscript de Apple Silicon (A10, pendiente).
+Windows y Linux los genera la CI al subir la etiqueta `v0.1.10`.
+
+## Observaciones de uso (2026-11-29)
+
+Tras probar la 0.1.10, el usuario pidió que separar una pestaña funcionara como en Chrome
+(al instante y con la ventana siguiendo al ratón) y preguntó cuánta memoria usa la app y
+si se podía reducir. Se hizo con QA y QC completos antes de instalar.
+
+| ID | Estado | Cambio | Verificación |
+|----|--------|--------|--------------|
+| U8 | ✅ Corregido | Arrastre de pestañas propio con eventos de puntero. Antes era el DnD de HTML5: solo se movía la miniatura del sistema y, al soltar, se creaba la ventana cargando la interfaz desde cero. Ahora: al empezar a arrastrar se prepara una ventana de reserva oculta; al sacar la pestaña de la barra, esa ventana aparece bajo el puntero con la pestaña y una captura de la de origen y sigue al ratón; sobre la barra de otra ventana se ve una pestaña fantasma en el hueco y, al soltar, se une a ella; de vuelta a su barra sigue reordenándose; Esc cancela; dentro de la barra se reordena en vivo; la única pestaña de una ventana mueve la ventana entera | QA del arrastre (14 pasos, 14/14): la ventana aparece 16–37 ms (en la app instalada, ~150 ms desde el primer movimiento fuera de la barra, contando el propio movimiento) después de sacar la pestaña, con la captura visible a los ~65 ms y el documento pintado ~120 ms tras soltar; la pestaña queda bajo el puntero; la ventana sigue al puntero al píxel; conserva página, zoom, cambios y deshacer; pestaña fantasma y unión a otra ventana; Esc; volver a la barra; ventana vacía como destino; un clic no crea la reserva |
+| M15 | ✅ Corregido | Memoria: lo que pdf.js guardaba de cada página pintada (imágenes decodificadas, en la memoria de la GPU) no se liberaba hasta dejar la pestaña, y todas las miniaturas quedaban pintadas. Ahora se libera al alejarse cada página o al terminar cada miniatura, solo se pintan las miniaturas cercanas a la vista, los lienzos se vacían en el momento y la caché de pestañas tiene además un tope de 256 MB | Medición antes/después (abajo): con un escaneado de 60 páginas, de ~770 MB a ~300–340 MB; QA del visor 8/8 y QA completo 27/27 |
+
+**Encontrado y corregido durante el QA/QC de U8:**
+
+1. Una pestaña más ancha que la primera no podía pasar al primer puesto al reordenar
+   (se comparaba su centro, que no llegaba a cruzar el de la vecina en el extremo). Ahora
+   cuenta su borde delantero, como en Chrome (test de regresión en `tab-order.test.ts`).
+2. Al arrastrar la única pestaña, la ventana se quedaba unos píxeles por detrás del
+   puntero (lo seguía desde que empezaba el arrastre, no desde la pulsación).
+3. La pestaña fantasma del destino desaparecía un instante antes de llegar la de verdad
+   (parpadeo): ahora se quita al recibirla.
+4. Con un modo de edición abierto, separar la pestaña habría pedido grabar los cambios en
+   pleno arrastre: en ese caso no se cambia de pestaña en el origen y lo pendiente se
+   graba al entregarla.
+5. Si el sistema no entregara el «soltar», las pestañas quedaban bloqueadas: una pulsación
+   nueva da por terminado el arrastre anterior.
+6. Un clic durante la animación con la que se asienta una pestaña reordenada se perdía:
+   ahora la termina y atiende el clic.
+7. La ventana de reserva se creaba con cualquier clic en una pestaña (memoria de más
+   mientras se cambiaba de pestaña): ahora solo al empezar a arrastrar, y se destruye a
+   los 30 s sin usarse.
+8. Si se soltaba justo tras un movimiento (los movimientos se envían como mucho cada
+   8 ms), la ventana podía quedar unos píxeles por detrás del puntero: al soltar, el main
+   la coloca (y mira el destino) en el punto exacto.
+9. (Revisión de código independiente) Al sacar una pestaña y devolverla a su barra, el
+   main no cerraba su arrastre y la ventana de reserva (~30 MB) no se liberaba nunca.
+10. (Prueba en la app instalada, ventanas reales) macOS le quita la captura del puntero a
+    la ventana de origen al aparecer la nueva bajo el ratón; una salvaguarda lo tomaba por
+    «soltar» y Esc dejaba de cancelar. Perder la captura ya no termina el arrastre (el
+    sistema sigue enviando el movimiento y el soltar).
+
+Sigue siendo la 0.1.10 (aún sin publicar): se volvió a generar e instalar con estos
+cambios. En la app instalada, con ventanas reales y el ratón simulado por el protocolo de
+depuración (mismo camino que el ratón): reordenar, Esc, ventana nueva visible que sigue al
+puntero al píxel y pestaña pintada al soltar, dos pasadas sin fallos.
+
+**Regresión:** tests 181/181 (24 nuevos), tipos sin errores, QA del visor 8/8 y el QA
+completo de la app (27 pasos: abrir, anotar, guardar, censurar, OCR, proteger, exportar,
+unir, comparar, separar, cerrar con cambios…) 27/27, sin errores de consola. Las pestañas
+se activan al pulsarlas (como en Chrome), no al soltar el clic.
+
+**Límites de la verificación:** el arrastre con el ratón de verdad no se puede
+automatizar; se probó con eventos de puntero simulados sobre la app compilada y las
+ventanas reales de Electron. En Windows (captura del puntero, ventana mostrada sin
+quitar el foco) y Linux no se ha probado; en Linux la ventana arrastrada no se vuelve
+transparente sobre otra barra (el sistema no lo permite).
+
+## Memoria (2026-11-29)
+
+Huella física (lo que enseña el Monitor de Actividad), suma de todos los procesos de
+ManiPDF, en un Mac con Apple Silicon. Mismo guion y mismos PDFs, recolección de basura
+forzada antes de cada medida (memoria realmente retenida).
+
+| Escenario | Antes (0.1.10) | Después |
+|-----------|---------------:|--------:|
+| Arrancada, sin documentos | 140 MB | 140 MB |
+| PDF escaneado (60 págs, 9 MB) abierto | 765 MB | 293 MB |
+| Tras recorrer sus 60 páginas | 776 MB | 341 MB |
+| Cinco pestañas abiertas | 353 MB | 332 MB |
+| Dos ventanas (4 + 1 pestañas) | 575 MB | 393 MB* |
+| Todo cerrado (2 ventanas vacías) | 352 MB | 289 MB* |
+
+\* Incluye la ventana de reserva (~30 MB), que solo existe mientras se arrastra una
+pestaña y 30 s después.
+
+- De los 140 MB en reposo, unos 60 son del proceso principal, 34 de la interfaz, 33 de la
+  GPU y 12 del servicio de red: es el mínimo de Electron/Chromium.
+- Con el escaneado, la GPU bajó de ~590 MB a ~80–100 MB: guardaba la imagen decodificada
+  de cada página ya pintada (también las de las miniaturas).
+- Cada ventana más suma su propia interfaz (~35 MB vacía, más sus documentos).
+- Mejoras posibles que no se hicieron: el historial de deshacer guarda hasta 120 MB de
+  copias del PDF por documento en la interfaz (podría pasar a disco), y el PDF está en
+  memoria en el main, en la interfaz y en pdf.js (podría compartirse).
+
 ## Cómo se verificó
 
 1. Lectura completa del código y de la configuración de build/CI.

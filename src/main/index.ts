@@ -31,91 +31,33 @@ import { registerCombineIpc } from './ipc/combine.ipc'
 import { registerCompareIpc } from './ipc/compare.ipc'
 import { registerSeparationsIpc } from './ipc/separations.ipc'
 import { registerPrintIpc } from './ipc/print.ipc'
+import { registerWindowsIpc } from './ipc/windows.ipc'
+import { handleExclusive } from './ipc/handle'
 import { buildMenuTemplate } from './menu'
+import { WindowManager } from './windows'
 
-/** Estado de "cambios sin guardar" que reporta el renderer (para el aviso al cerrar). */
-let documentDirty = false
-
-/** Ventana principal (para reenviarle archivos que el SO pide abrir). */
-let mainWindow: BrowserWindow | null = null
-/** PDFs pendientes de abrir (p. ej. recibidos antes de que el renderer esté listo). */
-const pendingOpen: string[] = []
-/** true cuando el renderer ya montó y escucha aperturas. */
-let rendererReady = false
-
-/**
- * Cierre de la ventana con cambios: el renderer pregunta documento a documento
- * (Guardar / Cancelar / Descartar). `acked`: el renderer recibió la petición;
- * `quitAfter`: el cierre venía de salir de la app (Cmd+Q).
- */
-let closeRequest: { acked: boolean; quitAfter: boolean } | null = null
-/** El cierre ya está resuelto: el siguiente 'close' no vuelve a preguntar. */
-let closeApproved = false
-/** Se pidió salir de la app (Cmd+Q / menú): tras resolver el cierre, se sale. */
-let quitRequested = false
-/** Si el renderer no confirma la petición en este tiempo (colgado), aviso nativo. */
-const CLOSE_ACK_TIMEOUT_MS = 2000
-
-/** Cierra la ventana sin volver a preguntar (y sale de la app si se pidió). */
-function finishClose(window: BrowserWindow, quitAfter: boolean): void {
-  closeApproved = true
-  documentDirty = false
-  if (!window.isDestroyed()) window.close()
-  if (quitAfter) app.quit()
-}
-
-/** Aviso nativo de respaldo (sin «Guardar»: guardar lo hace el renderer). */
-function nativeCloseDialog(window: BrowserWindow, quitAfter: boolean): void {
-  if (window.isDestroyed()) return
-  const choice = dialog.showMessageBoxSync(window, {
-    type: 'warning',
-    buttons: ['Cancelar', 'Cerrar sin guardar'],
-    defaultId: 0,
-    cancelId: 0,
-    title: 'Cambios sin guardar',
-    message: 'El documento tiene cambios sin guardar.',
-    detail: '¿Cerrar de todas formas? Se perderán los cambios no guardados.'
-  })
-  if (choice !== 0) finishClose(window, quitAfter)
-}
+/** Ventanas de la app (se crea al estar lista; ver whenReady). */
+let windows: WindowManager | null = null
+/** PDFs que el SO pidió abrir antes de que la app estuviera lista. */
+const earlyOpen: string[] = []
 
 /** Devuelve la ruta de un .pdf existente entre los argumentos, o null. */
 function pdfFromArgv(argv: string[]): string | null {
   return argv.find((a) => /\.pdf$/i.test(a) && existsSync(a)) ?? null
 }
 
-/** Abre un PDF en el renderer; si aún no está listo, lo deja en cola. */
-function openInRenderer(path: string): void {
-  if (rendererReady && mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('app:open-path', path)
-    if (mainWindow.isMinimized()) mainWindow.restore()
-    mainWindow.focus()
-  } else {
-    pendingOpen.push(path)
-    // macOS: la app sigue abierta sin ventanas. Abrir un PDF desde Finder no hacía
-    // nada hasta pulsar el Dock; ahora se abre una ventana (que recoge la cola).
-    if (app.isReady() && (!mainWindow || mainWindow.isDestroyed())) mainWindow = createWindow()
-  }
-}
-
-/** Solo se abren fuera de la app enlaces web y de correo (no file:, smb:, etc.). */
-function isSafeExternalUrl(url: string): boolean {
-  try {
-    return ['http:', 'https:', 'mailto:'].includes(new URL(url).protocol)
-  } catch {
-    return false
-  }
+/** Abre un PDF en la última ventana usada (o lo deja en cola hasta que haya una). */
+function openPdf(path: string): void {
+  if (windows) windows.openPath(path)
+  else earlyOpen.push(path)
 }
 
 /**
  * Composition root: aquí se instancian los services y se cablean los módulos IPC.
  * Es el único sitio que conoce todas las piezas; el resto depende de abstracciones.
+ * Devuelve el servicio de documentos (lo usan las ventanas).
  */
-function registerModules(): void {
-  ipcMain.on('app:set-dirty', (_e, dirty: boolean) => {
-    documentDirty = dirty
-  })
-
+function registerModules(): DocumentService {
   // Sonido del sistema (p. ej. al pulsar fuera de un diálogo modal).
   ipcMain.on('app:beep', () => {
     shell.beep()
@@ -129,27 +71,6 @@ function registerModules(): void {
       join(__dirname, '../../build/manual.pdf')
     ]
     return candidates.find((p) => p && existsSync(p)) ?? null
-  })
-
-  // El renderer avisa de que ya está listo y recoge los PDFs en cola (los que el
-  // SO pidió abrir antes de montar la interfaz). A partir de aquí, las aperturas
-  // se envían por evento.
-  ipcMain.handle('app:take-pending-open', () => {
-    rendererReady = true
-    const paths = [...pendingOpen]
-    pendingOpen.length = 0
-    return paths
-  })
-
-  // Respuesta del renderer a 'app:close-requested' (ver el 'close' de la ventana).
-  ipcMain.on('app:close-request-ack', () => {
-    if (closeRequest) closeRequest.acked = true
-  })
-  ipcMain.on('app:close-request-done', (event, approved: unknown) => {
-    const request = closeRequest
-    closeRequest = null
-    const window = BrowserWindow.fromWebContents(event.sender)
-    if (request && window && approved === true) finishClose(window, request.quitAfter)
   })
 
   // Qué rutas de la lista siguen existiendo (la lista de recientes las muestra solo
@@ -236,96 +157,13 @@ function registerModules(): void {
   registerCompareIpc(compareService)
   registerSeparationsIpc(separationsService)
   registerPrintIpc(printService)
-}
-
-function createWindow(): BrowserWindow {
-  const window = new BrowserWindow({
-    width: 1280,
-    height: 800,
-    minWidth: 900,
-    minHeight: 600,
-    show: false,
-    backgroundColor: '#1e1e22',
-    title: 'ManiPDF',
-    // En macOS, integramos la barra de menú en la barra de título (semáforo
-    // sobre el contenido, con margen) en vez de una barra nativa separada.
-    ...(process.platform === 'darwin'
-      ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 14, y: 14 } }
-      : {}),
-    webPreferences: {
-      preload: join(__dirname, '../preload/index.js'),
-      // El preload solo usa módulos permitidos en el sandbox (contextBridge,
-      // ipcRenderer, webUtils): el renderer, que procesa PDFs no confiables, queda
-      // aislado del sistema.
-      sandbox: true,
-      contextIsolation: true,
-      nodeIntegration: false
-    }
-  })
-
-  window.on('ready-to-show', () => window.show())
-
-  // La interfaz no usa el zoom de Chromium (el visor tiene el suyo). Chromium lo
-  // guarda entre sesiones y en versiones anteriores Cmd +/− lo activaba: se anula
-  // al cargar para que nadie se quede con la interfaz ampliada y borrosa.
-  window.webContents.on('did-finish-load', () => window.webContents.setZoomLevel(0))
-
-  // Cerrar con cambios sin guardar: el renderer pregunta por cada documento con el
-  // mismo diálogo que al cerrar una pestaña, que SÍ ofrece «Guardar» (el aviso
-  // nativo solo permitía cancelar o perder los cambios).
-  closeApproved = false
-  window.on('close', (event) => {
-    const quitAfter = quitRequested
-    quitRequested = false
-    if (!documentDirty || closeApproved) return
-    event.preventDefault()
-    if (closeRequest) return // ya se está preguntando
-    if (!rendererReady || window.webContents.isCrashed()) {
-      nativeCloseDialog(window, quitAfter)
-      return
-    }
-    const request = { acked: false, quitAfter }
-    closeRequest = request
-    window.webContents.send('app:close-requested')
-    setTimeout(() => {
-      if (closeRequest === request && !request.acked) {
-        closeRequest = null
-        nativeCloseDialog(window, quitAfter)
-      }
-    }, CLOSE_ACK_TIMEOUT_MS)
-  })
-
-  // Los enlaces externos se abren en el navegador del sistema, no en la app (solo
-  // http/https/mailto: un PDF malicioso no puede lanzar file: u otros protocolos).
-  window.webContents.setWindowOpenHandler((details) => {
-    if (isSafeExternalUrl(details.url)) void shell.openExternal(details.url)
-    return { action: 'deny' }
-  })
-  // La ventana nunca navega fuera de la interfaz (un enlace o un archivo soltado no
-  // debe sustituirla por otra página con acceso a window.api).
-  window.webContents.on('will-navigate', (event, url) => {
-    if (url !== window.webContents.getURL()) event.preventDefault()
-  })
-  window.on('closed', () => {
-    if (mainWindow === window) {
-      mainWindow = null
-      rendererReady = false
-    }
-  })
-
-  if (process.env['ELECTRON_RENDERER_URL']) {
-    window.loadURL(process.env['ELECTRON_RENDERER_URL'])
-  } else {
-    window.loadFile(join(__dirname, '../renderer/index.html'))
-  }
-
-  return window
+  return documentService
 }
 
 // macOS: abrir un PDF desde Finder o el dock (puede llegar ANTES de estar listos).
 app.on('open-file', (event, path) => {
   event.preventDefault()
-  openInRenderer(path)
+  openPdf(path)
 })
 
 // Instancia única: si ya hay una abierta, la segunda pasa su archivo y se cierra.
@@ -335,11 +173,8 @@ if (!gotLock) {
 } else {
   app.on('second-instance', (_e, argv) => {
     const p = pdfFromArgv(argv)
-    if (p) openInRenderer(p)
-    else if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore()
-      mainWindow.focus()
-    }
+    if (p) openPdf(p)
+    else windows?.focusLast()
   })
 
   app.whenReady().then(() => {
@@ -361,18 +196,35 @@ if (!gotLock) {
     const menuTemplate = buildMenuTemplate(process.platform, app.isPackaged, app.name)
     Menu.setApplicationMenu(menuTemplate ? Menu.buildFromTemplate(menuTemplate) : null)
 
-    registerModules()
-    mainWindow = createWindow()
+    const documentService = registerModules()
+    const manager = new WindowManager({
+      preload: join(__dirname, '../preload/index.js'),
+      rendererUrl: process.env['ELECTRON_RENDERER_URL'] ?? null,
+      rendererFile: join(__dirname, '../renderer/index.html'),
+      // Tras las operaciones en curso del documento (misma cola que el IPC).
+      describeDocument: async (id) => {
+        const result = await handleExclusive(id, () => documentService.describe(id))
+        if (!result.ok) throw new Error(result.error.message)
+        return result.data
+      },
+      // Si ya estaba cerrado (p. ej. al preguntar por los cambios), no pasa nada.
+      closeDocuments: (ids) => ids.forEach((id) => void handleExclusive(id, () => documentService.close(id)))
+    })
+    windows = manager
+    registerWindowsIpc(manager)
+    manager.create()
     maybeRemindUpdate()
     // Temporales (a veces con el PDF descifrado) que dejó una ejecución cerrada de golpe.
     void removeStaleTempDirs().catch(() => {})
 
-    // Windows/Linux: el PDF con el que se lanzó la app llega como argumento.
+    // PDFs que el SO pidió abrir mientras arrancaba (macOS) y, en Windows/Linux, el
+    // PDF con el que se lanzó la app (llega como argumento).
+    for (const path of earlyOpen.splice(0)) manager.openPath(path)
     const argvPath = pdfFromArgv(process.argv)
-    if (argvPath) openInRenderer(argvPath)
+    if (argvPath) manager.openPath(argvPath)
 
     app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) mainWindow = createWindow()
+      if (manager.windowCount === 0) manager.create()
     })
   })
 }
@@ -432,7 +284,7 @@ function maybeRemindUpdate(): void {
 }
 
 app.on('before-quit', () => {
-  quitRequested = true
+  windows?.beginQuit()
 })
 
 app.on('window-all-closed', () => {

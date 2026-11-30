@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { clampPage, pageIndexAt, parsePageInput } from './navigation-math'
+import { centerDelta, clampPage, pageIndexAt, parsePageInput } from './navigation-math'
 
 describe('clampPage', () => {
   it('limita al rango 1..pageCount', () => {
@@ -65,5 +65,20 @@ describe('pageIndexAt', () => {
 
   it('sin páginas devuelve 0', () => {
     expect(pageIndexAt(0, spanAt, 10)).toBe(0)
+  })
+})
+
+describe('centerDelta', () => {
+  const list = { top: 100, bottom: 500 } // centro en 300
+
+  it('lleva el centro del elemento al centro de la lista', () => {
+    // Elemento más abajo del centro: hay que bajar la lista (scrollTop +).
+    expect(centerDelta(list, { top: 600, bottom: 700 })).toBe(350)
+    // Elemento por encima: subir la lista (scrollTop −).
+    expect(centerDelta(list, { top: 0, bottom: 100 })).toBe(-250)
+  })
+
+  it('0 si ya está centrado', () => {
+    expect(centerDelta(list, { top: 250, bottom: 350 })).toBe(0)
   })
 })

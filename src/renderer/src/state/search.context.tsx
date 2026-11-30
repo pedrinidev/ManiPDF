@@ -64,14 +64,18 @@ export function SearchProvider({ children }: { children: ReactNode }): JSX.Eleme
   const [searching, setSearching] = useState(false)
   const [reveal, setReveal] = useState<{ match: SearchMatch } | null>(null)
   // Consulta de los resultados mostrados: distingue «búsqueda nueva» de «recalcular
-  // tras editar».
+  // tras editar» (o en otra pestaña).
   const shownQuery = useRef('')
+  const queryRef = useRef(query)
+  queryRef.current = query
 
-  // Al cambiar de documento, limpia resultados.
+  // Al cambiar de documento, limpia resultados. La consulta se sigue buscando en el
+  // nuevo, pero sin saltar a la primera coincidencia: la pestaña se queda donde se
+  // dejó (Intro lleva a la primera).
   useEffect(() => {
     setMatches([])
     setCurrent(-1)
-    shownQuery.current = ''
+    shownQuery.current = normalizeQuery(queryRef.current)
   }, [state.doc?.id])
 
   // Busca (con un pequeño debounce) cada vez que cambia la consulta o el documento.
@@ -81,7 +85,7 @@ export function SearchProvider({ children }: { children: ReactNode }): JSX.Eleme
       setMatches([])
       setCurrent(-1)
       setSearching(false) // antes podía quedarse en «…» al borrar la consulta
-      shownQuery.current = ''
+      if (q.length < MIN_QUERY) shownQuery.current = ''
       return
     }
     let cancelled = false
@@ -93,8 +97,9 @@ export function SearchProvider({ children }: { children: ReactNode }): JSX.Eleme
         const isNewQuery = q !== shownQuery.current
         shownQuery.current = q
         setMatches(found)
+        // Sin coincidencia elegida (otra pestaña), sigue sin elegir hasta pulsar Intro.
         setCurrent((c) =>
-          found.length === 0 ? -1 : isNewQuery ? 0 : Math.min(Math.max(c, 0), found.length - 1)
+          found.length === 0 ? -1 : isNewQuery ? 0 : c < 0 ? -1 : Math.min(c, found.length - 1)
         )
         if (isNewQuery) setReveal(found.length > 0 ? { match: found[0] } : null)
       } catch {
@@ -122,7 +127,9 @@ export function SearchProvider({ children }: { children: ReactNode }): JSX.Eleme
   const step = useCallback(
     (delta: number) => {
       if (matches.length === 0) return
-      const index = (((current + delta) % matches.length) + matches.length) % matches.length
+      // Sin coincidencia elegida: siguiente = la primera, anterior = la última.
+      const from = current < 0 ? (delta > 0 ? -1 : 0) : current
+      const index = (((from + delta) % matches.length) + matches.length) % matches.length
       setCurrent(index)
       setReveal({ match: matches[index] })
     },

@@ -29,8 +29,8 @@ export function DocumentScroll(): JSX.Element {
   const drag = useRef<{ x: number; y: number; left: number; top: number } | null>(null)
 
   // Conservar la posición de scroll cuando el MISMO documento se recarga (p. ej.
-  // tras "Grabar en PDF", que reemplaza los bytes). Al cambiar de documento o
-  // pestaña se va arriba (comportamiento esperado).
+  // tras "Grabar en PDF", que reemplaza los bytes). Al cambiar de pestaña, la
+  // navegación la devuelve a donde se dejó (state/navigation.context.tsx).
   const { state, setZoom } = useDocument()
   const { pdf, loading } = usePdf()
   const { registerScrollContainer } = useNavigation()
@@ -86,10 +86,9 @@ export function DocumentScroll(): JSX.Element {
     const el = ref.current
     if (!pdf || !el) return
     if (docId !== lastDocId.current) {
-      // Documento/pestaña distintos → arriba.
+      // Otra pestaña: su posición ya la restauró la navegación (antes del pintado).
       lastDocId.current = docId
-      lastTop.current = 0
-      el.scrollTop = 0
+      lastTop.current = el.scrollTop
       return
     }
     // Mismo documento recargado → restaurar la posición (las páginas se pintan

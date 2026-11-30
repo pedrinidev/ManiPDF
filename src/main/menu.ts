@@ -50,7 +50,9 @@ export function buildMenuTemplate(
       ]
     },
     {
+      // role 'window': macOS añade al final la lista de ventanas abiertas.
       label: 'Ventana',
+      role: 'window',
       submenu: [
         { role: 'minimize', label: 'Minimizar' },
         { role: 'togglefullscreen', label: 'Pantalla completa' },
